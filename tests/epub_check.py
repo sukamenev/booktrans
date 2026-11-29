@@ -83,6 +83,11 @@ def main():
     z = zipfile.ZipFile(p)
     names = z.namelist()
 
+    css = z.read("OEBPS/style.css").decode("utf-8")
+    body_rules = re.findall(r"\bbody\s*\{([^}]*)\}", css)
+    ok("epub оставляет тему и поля читалке",
+       body_rules == ["font:1.05em/1.6 Georgia,'Times New Roman',serif"], body_rules)
+
     # Первым в архиве и без сжатия — иначе читалка не опознает формат.
     ok("mimetype первым и не сжат",
        names[0] == "mimetype" and z.getinfo("mimetype").compress_type == 0

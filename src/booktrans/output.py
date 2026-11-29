@@ -561,9 +561,8 @@ def write_md(path, meta, items, notes, images, note_prefix, st=None, cover=None,
 
 # ---------------------------------------------------------------- html
 
-CSS = """body{max-width:38em;margin:2em auto;padding:0 1em;
-font:1.05em/1.6 Georgia,'Times New Roman',serif;color:#1a1a1a;background:#fdfdfb}
-h1{font-size:1.6em;margin:2.5em 0 .3em;font-weight:normal;letter-spacing:.05em}
+_BODY_FONT = "font:1.05em/1.6 Georgia,'Times New Roman',serif"
+_BOOK_CSS = """h1{font-size:1.6em;margin:2.5em 0 .3em;font-weight:normal;letter-spacing:.05em}
 h2{font-size:1em;color:#666;font-weight:normal;margin:.2em 0 1.5em;font-style:italic}
 p{margin:0 0 .9em;text-align:justify;hyphens:auto}
 p.v{margin:0 0 .1em 2em;text-align:left;font-style:italic;text-indent:-1em}
@@ -584,8 +583,20 @@ hr{border:0;text-align:center;margin:2em 0}hr:after{content:'* * *';color:#999}
 sup a{text-decoration:none;color:#06c;font-size:.75em}
 .notes{margin-top:4em;border-top:1px solid #ddd;padding-top:1em;font-size:.9em;color:#444}
 .notes li{margin-bottom:.6em}
-@media(prefers-color-scheme:dark){body{background:#16161a;color:#ddd}
-h2{color:#999}.notes{color:#bbb;border-color:#333}sup a{color:#7ab}}"""
+"""
+_DARK_CSS = "h2{color:#999}.notes{color:#bbb;border-color:#333}sup a{color:#7ab}"
+
+CSS = (
+    "body{max-width:38em;margin:2em auto;padding:0 1em;\n"
+    f"{_BODY_FONT};color:#1a1a1a;background:#fdfdfb}}\n"
+    + _BOOK_CSS
+    + "@media(prefers-color-scheme:dark){body{background:#16161a;color:#ddd}\n"
+    + _DARK_CSS + "}"
+)
+EPUB_CSS = (
+    f"body{{{_BODY_FONT}}}\n" + _BOOK_CSS
+    + "@media(prefers-color-scheme:dark){" + _DARK_CSS + "}"
+)
 
 
 def write_html(path, meta, items, notes, images, note_prefix, st=None, cover=None, **kw):
@@ -937,7 +948,7 @@ def write_epub(path, meta, items, notes, images, note_prefix, st=None, cover=Non
                    'media-type="application/oebps-package+xml"/></rootfiles></container>')
         z.writestr("OEBPS/content.opf", opf)
         z.writestr("OEBPS/nav.xhtml", "\n".join(nav))
-        z.writestr("OEBPS/style.css", CSS)
+        z.writestr("OEBPS/style.css", EPUB_CSS)
         for name, body in files.items():
             z.writestr("OEBPS/" + name, body)
         for name, raw in images.items():
