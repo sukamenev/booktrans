@@ -533,8 +533,8 @@ A profile stores command-line keys, including model chains for different passes:
 ```
 # profiles/agy.conf — Gemini in front, Claude behind it
 --agent agy
---translator gemini-3.8-flash-medium,claude:claude-opus-5-5
---editor     claude:claude-opus-5-5,gemini-3.8-flash-high
+--translator gemini-4-neon-medium,claude:claude-opus-5-5
+--editor     claude:claude-opus-5-5,gemini-4-neon-medium
 --jobs 5
 ```
 
@@ -545,13 +545,26 @@ A profile stores command-line keys, including model chains for different passes:
 
 **Explicit keys override the profile; the profile overrides agent defaults.**
 
+An optional `[agy]` section at the end of a profile takes native Antigravity
+CLI arguments. Write them as you would on the agy command line:
+
+```text
+[agy]
+--settings '{"modelProvider":"gemini"}'
+```
+
+The bundled `agy-api` profile uses this to run Gemini 3.8 Flash directly
+through the Gemini API. Set `GEMINI_API_KEY` in the environment and run
+`booktrans book.epub --profile agy-api --to ru`.
+
 Bundled profiles live in `profiles/`:
 
 | | |
 |---|---|
-| `agy` | Antigravity alone: Gemini Flash in front, its Opus rescues refusals |
+| `agy` | Antigravity alone: Gemini 4 Neon in front, its Opus rescues refusals |
+| `agy-api` | Gemini 3.8 Flash through the Gemini API with an API key |
 | `agy-claude` | the same, with Claude Code's own Opus as the last link |
-| `agy-probe` | Flash — a probe run of the machinery, not for reading |
+| `agy-probe` | Hydrogen low for testing the pipeline |
 | `best-agy-claude` | Gemini translates, Opus edits and takes the chunks nobody else would |
 | `best-claude-codex` | Opus translates, Sol edits: a foreign editor catches the calques one's own lets through |
 | `best-codex-claude` | Sol translates, Opus edits |
@@ -632,9 +645,10 @@ agent, so both spellings work — see "OpenRouter":
 | `--model` | every pass at once, save those the agent's set gives to a cheap model |
 
 Without explicit models, the agent's built-in set applies (`PRESETS` in
-`src/booktrans/models.py`): agy uses Gemini with Opus fallbacks; OpenRouter
-uses Sonnet with Gemini Flash. Markup, OCR repair and page reading use cheaper
-models. Profiles can replace these choices; explicit per-pass keys win.
+`src/booktrans/models.py`): agy uses Neon medium with Claude fallbacks, and
+OpenRouter uses Sonnet with Neon medium as a fallback. Both use Hydrogen low
+for markup, OCR repair and page reading. Profiles can replace these choices;
+explicit per-pass keys win.
 
 **A chain covers a failure of any kind.** A refusal, a 502 from the provider,
 a connection that dropped — the chunk goes to the next model, and the error
@@ -1017,7 +1031,7 @@ from the agent:
 ./booktrans book.epub --agent agy \
     --editor claude-opus-5-5-medium,openrouter:deepseek/deepseek-v4-pro:high
 ./booktrans book.epub --agent openrouter \
-    --translator anthropic/claude-sonnet-5:max,google/gemini-3.8-flash
+    --translator anthropic/claude-sonnet-5:max,google/gemini-4-neon:floor:medium
 ```
 
 The effort goes to OpenRouter's `reasoning.effort`; a model that does not
@@ -1027,8 +1041,8 @@ the book, the same for every chunk — is marked for the provider's cache
 chunks pay a tenth of its price. The cost of each request comes back in the
 reply and goes into the spending report.
 
-The set of `--agent openrouter`: Sonnet for the meaning-bearing passes with
-Gemini Flash behind it, Flash for markup, OCR repair and page reading.
+The Gemini models in the OpenRouter defaults use `:floor`, which tries cheaper
+endpoints first and includes Flex. OpenRouter can fall back to standard pricing.
 
 ## Any OpenAI-compatible endpoint
 

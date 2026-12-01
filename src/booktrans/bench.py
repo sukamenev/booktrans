@@ -583,8 +583,8 @@ def _one(args, models, bench, work, who, log, main):
         "code_checks": code_pen, "footnotes": len(footnotes),
         "attempts": int(tr_json.get("attempts") or 1),
         "cost": {"translate": tr_json.get("cost_usd"), "judge": meta.get("cost_usd")},
-        # Токены — когда поставщик их называет (claude, codex, openrouter);
-        # agy молчит, и строки в отчёте тогда нет.
+        # Токены — когда агент их сообщает. У agy бывает счётчик токенов
+        # без цены, поэтому в отчёте может быть расход токенов без суммы.
         "tokens": {"translate": tr_json.get("tokens"), "judge": meta.get("tokens")},
         "time": {"translate": t_tr, "judge": t_j}, "work": work,
     }

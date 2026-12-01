@@ -89,16 +89,15 @@ def profile_roots():
     return [p for p in out if p and os.path.isdir(p)]
 
 
-def read_profile(name, roots=None):
+def read_profile(name, roots=None, *, agy_args=None):
     """Ключи из профиля: те же, что в командной строке, по одному на строку.
 
-    Своего синтаксиса у файла нет намеренно. Строки разбираются как командная
-    строка и вставляются в неё же — значит любой ключ работает сразу, включая
-    те, что появятся потом, и перечислять их отдельным списком не нужно.
+    До секции [agy] идут ключи BookTrans. После неё идут ключи agy,
+    которые собираются отдельно в agy_args.
 
         # умный набор для antigravity
         --agent agy
-        --translator gemini-3.8-flash-medium,claude:claude-opus-5-5
+        --translator gemini-4-neon-medium,claude:claude-opus-5-5
 
     Имя ищется по папкам, путь берётся как есть.
     """
@@ -110,19 +109,27 @@ def read_profile(name, roots=None):
     if path is None:
         raise SystemExit(lang.T("prof_nofile", name,
                                 ", ".join(roots or profile_roots())))
-    out = []
-    for line in open(path, encoding="utf-8"):
-        line = line.split("#", 1)[0].strip()
-        if line:
-            out += shlex.split(line)
+    out, native = [], []
+    in_agy = False
+    with open(path, encoding="utf-8") as profile:
+        for line in profile:
+            key_line = line.split("#", 1)[0].strip()
+            if key_line == "[agy]":
+                in_agy = True
+            elif in_agy:
+                native.extend(shlex.split(line, comments=True))
+            elif key_line:
+                out.extend(shlex.split(key_line))
     # Профиль в профиле — путь к кольцу и к отладке чужого конфига. Одна
     # ступень, и хватит.
     if any(a == "--profile" or a.startswith("--profile=") for a in out):
         raise SystemExit(lang.T("prof_nested", path))
+    if agy_args is not None:
+        agy_args.extend(native)
     return out
 
 
-def with_profiles(argv):
+def with_profiles(argv, *, agy_args=None):
     """Ключи профиля — в начало командной строки.
 
     Именно в начало: argparse берёт последнее вхождение ключа, поэтому
@@ -133,10 +140,10 @@ def with_profiles(argv):
     while i < len(argv):
         a = argv[i]
         if a == "--profile" and i + 1 < len(argv):
-            keys += read_profile(argv[i + 1])
+            keys += read_profile(argv[i + 1], agy_args=agy_args)
             i += 2
         elif a.startswith("--profile="):
-            keys += read_profile(a.split("=", 1)[1])
+            keys += read_profile(a.split("=", 1)[1], agy_args=agy_args)
             i += 1
         else:
             rest.append(a)
@@ -154,7 +161,7 @@ def _ui_of(argv, ui):
     return ui
 
 
-def expand(argv):
+def expand(argv, *, agy_args=None):
     """Командная строка к разбору: профили развёрнуты, язык интерфейса известен.
 
     Язык выбирается до разбора ключей: argparse печатает справку сам, и к
@@ -166,7 +173,7 @@ def expand(argv):
     """
     ui = _ui_of(argv, os.environ.get("BT_UI", "en"))
     lang.set_ui(ui)              # чтобы ошибка профиля вышла на нужном языке
-    argv = with_profiles(argv)
+    argv = with_profiles(argv, agy_args=agy_args)
     return argv, _ui_of(argv, ui)
 
 
@@ -269,9 +276,11 @@ def check_args(args, models):
 
 
 def main():
-    argv, ui = expand(sys.argv[1:])
+    agy_args = []
+    argv, ui = expand(sys.argv[1:], agy_args=agy_args)
     ap = parser(ui)
     args = ap.parse_args(argv)
+    args.agy_args = agy_args
     T = lang.set_ui(args.ui)
     log = Log()
     log("")

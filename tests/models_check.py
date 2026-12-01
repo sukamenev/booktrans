@@ -84,17 +84,25 @@ def main():
     ok("страницы pdf у claude читает Sonnet, не --model",
        got == [("claude", "claude-sonnet-5", "low")], got)
     got = models("--agent", "agy", "--model", "X").chain("ocrmodel")
-    ok("у agy страницы читает Flash, не --model",
-       got == [("agy", "gemini-3.8-flash-low", None),
+    ok("у agy страницы читает Hydrogen, не --model",
+       got == [("agy", "gemini-4-hydrogen-low", None),
                ("agy", "claude-sonnet-5-5-low", None)], got)
     got = models("--formatter", "Y", "--effort", "high").chain("formatter")
     ok("названная явно модель разметки — с общим усилием",
        got == [("claude", "Y", "high")], got)
     got = models("--agent", "agy").chain("editor")
     ok("набор agy: три модели цепочкой",
-       got == [("agy", "gemini-3.8-flash-medium", None),
+       got == [("agy", "gemini-4-neon-medium", None),
                ("agy", "claude-opus-5-5-medium", None),
                ("agy", "claude-sonnet-5-5-medium", None)], got)
+    m = models("--agent", "openrouter")
+    got = m.chain("translator")
+    ok("openrouter: Sonnet и запасной Neon medium с :floor",
+       got == [("openrouter", "anthropic/claude-sonnet-5", None),
+               ("openrouter", "google/gemini-4-neon:floor", "medium")], got)
+    got = m.chain("ocrmodel")
+    ok("openrouter: страницы читает Hydrogen low с :floor",
+       got == [("openrouter", "google/gemini-4-hydrogen:floor", "low")], got)
     got = models("--agent", "agy", "--editor", "a,claude:b").chain("editor")
     ok("ключ роли сильнее набора, чужой агент в цепочке",
        got == [("agy", "a", None), ("claude", "b", None)], got)

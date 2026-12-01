@@ -21,6 +21,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "src"))
 
 from booktrans import agent as A                            # noqa: E402
+from booktrans import cli                                  # noqa: E402
+from booktrans.models import Models                         # noqa: E402
 
 
 class Ran:
@@ -206,6 +208,21 @@ def main():
     ok("agy: срок ожидания наш",
        "--print-timeout" in cmd and cmd[cmd.index("--print-timeout") + 1]
        == "1234s", cmd)
+
+    profile = os.path.join(os.path.dirname(HERE), "profiles", "agy-api.conf")
+    agy_args = []
+    argv, ui = cli.expand(["--profile", profile, "book.epub"], agy_args=agy_args)
+    args = cli.parser(ui).parse_args(argv)
+    args.agy_args = agy_args
+    spy = Ran(ANSWERS["agy"])
+    spied("agy", spy)
+    try:
+        Models(args).first("translator").run("", "запрос")
+    finally:
+        restore()
+    ok("agy-api: настройки и Flash из профиля дошли до agy",
+       spy.cmd[:3] == ["agy", "--settings", '{"modelProvider":"gemini"}']
+       and spy.cmd[spy.cmd.index("--model") + 1] == "gemini-3.8-flash-medium", spy.cmd)
 
     # Молчаливая смерть: баннер и эхо промпта — не объяснение. Леса
     # срезаются, эхо режется только узнанным, настоящие слова выживают.

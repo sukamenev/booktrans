@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
 """Проверка профилей: файла с ключами командной строки.
 
-Профиль нужен затем, что строка запуска не помещается в экран: четыре роли,
-у каждой цепочка из двух-трёх моделей. Своего синтаксиса у файла нет — те же
-ключи, что в строке, — и вставляются они в саму строку, поэтому любой ключ
-работает сразу, включая те, что появятся потом.
+Профиль хранит ключи BookTrans и необязательную секцию [agy] с ключами
+Antigravity CLI.
 
 Главное здесь — старшинство. Названное руками обязано быть сильнее профиля,
 иначе профиль нельзя поправить на один запуск, не правя файл.
@@ -31,11 +29,12 @@ PROFILE = """\
 
 
 def main():
-    bad = 0
+    bad = seen = 0
     lang.set_ui("ru")
 
     def ok(name, cond, got=""):
-        nonlocal bad
+        nonlocal bad, seen
+        seen += 1
         print(f"  {name:50} {'совпадает' if cond else 'РАСХОЖДЕНИЕ'}"
               + ("" if cond else f"   вышло: {got}"))
         bad += not cond
@@ -75,6 +74,18 @@ def main():
     ok("два профиля разворачиваются по порядку",
        got.count("--jobs") == 2 and got[-3:] == ["--jobs", "9", "книга.epub"], got[-4:])
 
+    native_profile = os.path.join(d, "api.conf")
+    settings = '{"modelProvider":"gemini","title":"a # title"}'
+    with open(native_profile, "w", encoding="utf-8") as f:
+        f.write(PROFILE + f"\n[agy]\n--settings '{settings}' # comment\n--model native\n")
+    agy_args = []
+    argv, ui = cli.expand([f"--profile={native_profile}", "книга.epub", "--model", "booktrans"],
+                          agy_args=agy_args)
+    args = cli.parser(ui).parse_args(argv)
+    ok("[agy] собирает родные ключи отдельно от ключей BookTrans",
+       args.model == "booktrans" and args.book == "книга.epub"
+       and agy_args == ["--settings", settings, "--model", "native"], agy_args)
+
     # Профиль в профиле не разворачивается: это путь к кольцу и к отладке
     # чужого конфига.
     nested = os.path.join(d, "вложенный.conf")
@@ -108,7 +119,7 @@ def main():
 
     import shutil
     shutil.rmtree(d, ignore_errors=True)
-    print(f"\nслучаев: {13 + len(names)}   с расхождениями: {bad}")
+    print(f"\nслучаев: {seen}   с расхождениями: {bad}")
     return 1 if bad else 0
 
 

@@ -533,8 +533,8 @@ Thoat — тоат, восьминогое ездовое животное; не
 ```
 # profiles/agy.conf — Gemini впереди, Claude на подстраховке
 --agent agy
---translator gemini-3.8-flash-medium,claude:claude-opus-5-5
---editor     claude:claude-opus-5-5,gemini-3.8-flash-high
+--translator gemini-4-neon-medium,claude:claude-opus-5-5
+--editor     claude:claude-opus-5-5,gemini-4-neon-medium
 --jobs 5
 ```
 
@@ -545,13 +545,26 @@ Thoat — тоат, восьминогое ездовое животное; не
 
 **Явные ключи сильнее профиля; профиль сильнее умолчаний агента.**
 
+В конце профиля можно добавить секцию `[agy]` с родными ключами Antigravity CLI.
+Их синтаксис такой же, как в командной строке agy:
+
+```text
+[agy]
+--settings '{"modelProvider":"gemini"}'
+```
+
+Так устроен профиль `agy-api`, в котором Gemini 3.8 Flash работает напрямую
+через Gemini API. Задайте `GEMINI_API_KEY` в окружении и запустите
+`booktrans книга.epub --profile agy-api --to ru`.
+
 Готовые профили лежат в `profiles/`:
 
 | | |
 |---|---|
-| `agy` | только Antigravity: впереди Gemini Flash, отказы спасает его же Opus |
+| `agy` | только Antigravity: впереди Gemini 4 Neon, отказы спасает его же Opus |
+| `agy-api` | Gemini 3.8 Flash через Gemini API с API-ключом |
 | `agy-claude` | то же, последним звеном — Opus через сам Claude Code |
-| `agy-probe` | Flash — пробный прогон механики, не для чтения |
+| `agy-probe` | Hydrogen low для проверки работы конвейера |
 | `best-agy-claude` | Gemini переводит, Opus редактирует и берёт куски, от которых отказались все |
 | `best-claude-codex` | Opus переводит, Sol редактирует: чужой редактор снимает кальки, которые свой пропускает |
 | `best-codex-claude` | Sol переводит, Opus редактирует |
@@ -606,14 +619,14 @@ Thoat — тоат, восьминогое ездовое животное; не
 
 ```bash
 ./booktrans книга.epub --agent agy \
-    --translator claude-opus-5-5-medium,gemini-3.8-flash-high
+    --translator claude-opus-5-5-medium,gemini-4-neon-medium
 ```
 
 Запасная модель бывает и у другого поставщика — тогда перед ней через
 двоеточие пишется агент:
 
 ```bash
-./booktrans книга.epub --agent agy --editor gemini-3.8-flash-high,claude:claude-opus-5-5
+./booktrans книга.epub --agent agy --editor gemini-4-neon-medium,claude:claude-opus-5-5
 ```
 
 Третьей частью через двоеточие задаётся глубина размышлений — `low`,
@@ -649,10 +662,10 @@ Thoat — тоат, восьминогое ездовое животное; не
 | `--model` | все проходы разом, кроме тех, что набор агента отдаёт дешёвой модели |
 
 Без явного выбора берётся встроенный набор агента (`PRESETS` в
-`src/booktrans/models.py`): у agy Gemini со страховкой Opus; у OpenRouter
-Sonnet со страховкой Gemini Flash. Разметка, правка распознавания и чтение
-страниц используют более дешёвые модели. Профили меняют эти настройки;
-явные ключи проходов сильнее.
+`src/booktrans/models.py`): у agy Neon medium с запасными моделями Claude,
+у OpenRouter Sonnet с запасным Neon medium. Для разметки, правки распознавания
+и чтения страниц оба набора используют Hydrogen low. Модели можно переопределить
+в профиле или явно указать для каждого прохода.
 
 ## Бенчмарк: как хорошо модель переводит?
 
@@ -1015,7 +1028,7 @@ macOS — `~/Library/Application Support/booktrans`): одной строкой,
 ./booktrans книга.epub --agent agy \
     --editor claude-opus-5-5-medium,openrouter:deepseek/deepseek-v4-pro:high
 ./booktrans книга.epub --agent openrouter \
-    --translator anthropic/claude-sonnet-5:max,google/gemini-3.8-flash
+    --translator anthropic/claude-sonnet-5:max,google/gemini-4-neon:floor:medium
 ```
 
 Усилие уходит в `reasoning.effort` OpenRouter; модели, которая не думает,
@@ -1024,8 +1037,9 @@ macOS — `~/Library/Application Support/booktrans`): одной строкой,
 остальные кэшируют сами), и куски платят за него десятую часть цены. Цена
 каждого запроса приходит в ответе и идёт в отчёт о расходах.
 
-Набор `--agent openrouter`: на смысловых проходах Sonnet с Gemini Flash за
-спиной, на разметке, правке распознавания и чтении страниц — Flash.
+Модели Gemini во встроенном наборе OpenRouter используют `:floor`. Роутер
+пробует сначала более дешёвые тарифы, включая Flex, и может переключиться
+на Standard.
 
 ## Любая точка протокола OpenAI
 

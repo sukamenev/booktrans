@@ -747,19 +747,22 @@ class AgyAgent(Agent):
     kind = "agy"
 
     def default_model(self):
-        if "agy" not in Agent._default_cache:
+        cache_key = ("agy", self.cli_args) if self.cli_args else "agy"
+        if cache_key not in Agent._default_cache:
             try:
                 home = agy_home()
-                r = subprocess.run(["agy", "--sandbox", "--output-format", "json"], input="hi",
+                cmd = ["agy", *self.cli_args, "--sandbox", "--output-format", "json"]
+                r = subprocess.run(cmd, input="hi",
                                    capture_output=True, text=True, encoding="utf-8", timeout=15, env=agy_env(home))
                 env = json.loads(r.stdout)
                 agy_forget(home, env.get("conversation_id"))
-                Agent._default_cache["agy"] = env.get("model", "gemini-3.8-flash-medium")
+                Agent._default_cache[cache_key] = env.get("model") or "gemini-4-neon-medium"
             except Exception:
-                Agent._default_cache["agy"] = "gemini-3.8-flash-medium"
-        return Agent._default_cache["agy"]
+                Agent._default_cache[cache_key] = "gemini-4-neon-medium"
+        return Agent._default_cache[cache_key]
 
-    def __init__(self, model=None, timeout=1800, effort=None):
+    def __init__(self, model=None, timeout=1800, effort=None, cli_args=()):
+        self.cli_args = tuple(cli_args)
         self.model = model or self.default_model()
         self.timeout = timeout
         self.effort = effort
@@ -774,7 +777,7 @@ class AgyAgent(Agent):
         # Свой срок у agy — пять минут, и думающая модель на большом куске в
         # него не укладывалась: ответ обрывался на полуслове, а выглядело как
         # отказ. Срок должен быть один, наш.
-        cmd = ["agy", "--sandbox", "--output-format", "json",
+        cmd = ["agy", *self.cli_args, "--sandbox", "--output-format", "json",
                "--print-timeout", f"{self.timeout}s"]
         home = agy_home()
         # Чтению картинки инструмент как раз нужен — оно идёт штатным агентом.
@@ -1200,11 +1203,11 @@ class OpenAIAgent(OpenRouterAgent):
 
 
 def make_agent(kind="claude", model=None, command=None, timeout=1800,
-               wait=900, max_wait=MAX_WAIT, log=print, tools="", effort=None):
+               wait=900, max_wait=MAX_WAIT, log=print, tools="", effort=None, agy_args=()):
     if kind == "claude":
         inner = ClaudeAgent(model, timeout, tools, effort)
     elif kind == "agy":
-        inner = AgyAgent(model, timeout, effort)
+        inner = AgyAgent(model, timeout, effort, cli_args=agy_args)
     elif kind == "codex":
         inner = CodexAgent(model, timeout, effort)
     elif kind == "openrouter":

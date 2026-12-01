@@ -48,10 +48,10 @@ CHEAP_EFFORT = {"claude": "low", "openrouter": "low", "openai": "low"}
 # без обёрток и без десятка ключей в командной строке.
 PRESETS = {
     "agy": {
-        "model": "gemini-3.8-flash-medium,claude-opus-5-5-medium,claude-sonnet-5-5-medium",
-        "formatter": "gemini-3.8-flash-low,claude-sonnet-5-5-low",
-        "ocrfixer": "gemini-3.8-flash-low,claude-sonnet-5-5-low",
-        "ocrmodel": "gemini-3.8-flash-low,claude-sonnet-5-5-low",
+        "model": "gemini-4-neon-medium,claude-opus-5-5-medium,claude-sonnet-5-5-medium",
+        "formatter": "gemini-4-hydrogen-low,claude-sonnet-5-5-low",
+        "ocrfixer": "gemini-4-hydrogen-low,claude-sonnet-5-5-low",
+        "ocrmodel": "gemini-4-hydrogen-low,claude-sonnet-5-5-low",
     },
     "claude": {
         "formatter": "claude-sonnet-5",
@@ -59,12 +59,12 @@ PRESETS = {
         "ocrmodel": "claude-sonnet-5",
     },
     # Платится по токенам, потому и в смысловых проходах не Opus: Sonnet
-    # впятеро дешевле, а запасным — другой поставщик.
+    # дешевле, а запасным — другой поставщик. :floor допускает тариф Flex.
     "openrouter": {
-        "model": "anthropic/claude-sonnet-5,google/gemini-3.8-flash",
-        "formatter": "google/gemini-3.8-flash",
-        "ocrfixer": "google/gemini-3.8-flash",
-        "ocrmodel": "google/gemini-3.8-flash",
+        "model": "anthropic/claude-sonnet-5,google/gemini-4-neon:floor:medium",
+        "formatter": "google/gemini-4-hydrogen:floor",
+        "ocrfixer": "google/gemini-4-hydrogen:floor",
+        "ocrmodel": "google/gemini-4-hydrogen:floor",
     },
 }
 # Ключи, из которых собираются цепочки: проверяются все разом при старте.
@@ -80,12 +80,12 @@ def parse_chain(s, agent=None):
     второй ключ — это `--translator-fallback`, `--editor-fallback` и так далее
     без конца:
 
-        --editor gemini-3.8-flash-high,claude-opus-5-5-medium
+        --editor gemini-4-neon-medium,claude-opus-5-5-medium
 
     Через двоеточие перед моделью называется агент, если запасная модель не у
     того поставщика, что основная. Без двоеточия берётся агент из `--agent`:
 
-        --editor gemini-3.8-flash-high,claude:claude-opus-5-5
+        --editor gemini-4-neon-medium,claude:claude-opus-5-5
 
     Третьей частью через двоеточие можно указать глубину размышлений
     (low/medium/high, а где агент умеет — xhigh и max):
@@ -155,9 +155,11 @@ class Models:
 
     def _agent(self, name, model, effort=None):
         a = self.args
+        agy_args = getattr(a, "agy_args", ()) if name == "agy" else ()
         return self.make(name, model, a.agent_cmd, wait=a.wait,
                          max_wait=a.max_wait, log=self.log,
-                         effort=a.effort if effort is None else effort)
+                         effort=a.effort if effort is None else effort,
+                         **({"agy_args": agy_args} if agy_args else {}))
 
     def chain(self, role=None):
         """Все модели прохода: первая работает, следующие подхватывают отказ.
