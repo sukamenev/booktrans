@@ -579,6 +579,8 @@ Bundled profiles live in `profiles/`:
 | `good-codex-agy` | the fallback pair: Sol translates, Gemini edits — for when Claude is unavailable |
 | `codex` | Codex alone: Sol translates and edits |
 
+Bundled profiles use GPT-6.2 Sol and GPT-6.1 Terra where those models are listed.
+
 The paired ones (`agy-claude`, `claude-agy`) reach across providers: a
 separate quota, and refusals that fall in different places. Both halves have
 to be installed.
