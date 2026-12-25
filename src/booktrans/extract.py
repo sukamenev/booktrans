@@ -22,7 +22,6 @@ import xml.etree.ElementTree as ET
 
 
 
-from . import provenance as origin
 from .tune import (BACK_DIGITS, BACK_LEN, BACK_MIN, BACK_TAIL, CAPTION_MAX,
                    COL_LINES, COL_PAGES, COVER_AREA, COVER_WORDS,
                    HEAD_GAP, HEAD_LETTERS, HEAD_MAX,
@@ -70,15 +69,27 @@ JUNK_PAGE = re.compile(r"^(begin reading|contents|table of contents|"
 # Список расширяется файлом watermarks.txt рядом со скриптом — по строке
 # на образец (регулярное выражение).
 _WM_BUILTIN = [
-    r"oceanofpdf", r"libgen", r"lib\.rus\.ec", r"z-?lib(rary)?\b",
+    r"oceanofpdf", r"libgen", r"lib\.rus\.ec", r"z-lib(?:rary)?\b|\bzlibrary\b",
     r"anna'?s[- ]archive", r"annas-archive", r"bookfrom\.net", r"dokumen\.pub",
     r"epubbooks", r"planetebook", r"ebook-?hunter", r"vdoc\.pub", r"pdfdrive",
-    r"flibusta", r"royallib", r"litres\.ru/pages/biblio",
-    r"downloaded (from|by)\b", r"scanned (by|and proofed)",
-    r"this (e-?)?book was (distributed|downloaded)",
-    r"visit .{0,30} for more (books|free)",
-    r"\bfree\s+e?books?\s+(at|from)\b",
+    r"flibusta", r"royallib", r"litres\.ru/pages/biblio", r"camscanner",
 ]
+# Широкие фразы вроде «scanned by» или «downloaded from» встречаются и в
+# обычной прозе. Целиком абзац из-за них выбрасывать нельзя: это водяной
+# знак, только если строка служебная и короткая.
+_WM_PHRASES = [
+    r"downloaded (?:from|by)\b", r"scanned (?:by|and proofed)",
+    r"this (?:e-?)?book was (?:distributed|downloaded)",
+    r"visit .{0,30} for more (?:books|free)",
+    r"\bfree\s+e?books?\s+(?:at|from)\b",
+]
+_WM_EXPLICIT_LINE = re.compile(
+    r"^(?:this (?:e-?)?book was (?:distributed|downloaded).{0,100}"
+    r"|visit .{0,30} for more (?:books|free).{0,60}"
+    r"|\bfree\s+e?books?\s+(?:at|from)\s+\S+.{0,60})$", re.I)
+WATERMARK_PHRASE = re.compile("|".join(_WM_PHRASES), re.I)
+_WM_DOMAIN = re.compile(
+    r"(?:https?://|www\.)\S+|\b[\w-]+\.(?:com|net|org|ru|is|io|pub|ec|sk|me|cc)\b", re.I)
 
 
 def _load_watermarks(extra_file=None):
@@ -94,6 +105,23 @@ def _load_watermarks(extra_file=None):
 
 
 WATERMARK = _load_watermarks()
+
+
+def _watermark(txt):
+    """Вставка ли это постороннего текста, а не абзац книги."""
+    if WATERMARK.search(txt):
+        return True
+    line = re.sub(r"\s+", " ", txt).strip()
+    if len(line) > 160 or re.search(r"[,;]", line):
+        return False
+    if _WM_EXPLICIT_LINE.fullmatch(line):
+        return True
+    return bool(WATERMARK_PHRASE.search(line) and _WM_DOMAIN.search(line))
+
+
+def _watermark_hint(txt):
+    """Похоже ли пропавшее на водяной знак — для диагностики импорта."""
+    return bool(WATERMARK.search(txt) or WATERMARK_PHRASE.search(txt))
 
 
 EPUB_OPS = "{http://www.idpf.org/2007/ops}"
@@ -140,7 +168,7 @@ def _link_inside(blocks):
     return n
 
 
-def _prune_links(blocks, audit=None):
+def _prune_links(blocks):
     """Снять ярлыки внутренних ссылок, которые никуда не ведут.
 
     Внутренние ссылки держатся ради сносок. Но ими же размечена навигация:
@@ -155,25 +183,20 @@ def _prune_links(blocks, audit=None):
         if not links:
             continue
         keep, text, k = [], b["text"], 0
-        if audit:
-            text = origin.Text(text, audit.blocks[b["id"]])
         for i, url in enumerate(links, 1):
             internal = "#" in url and not url.startswith("http")
             if internal and url.split("#", 1)[1] not in anchors:
-                text = origin.sub(rf"</?a{i}>", "", text)
+                text = re.sub(rf"</?a{i}>", "", text)
                 continue
             k += 1
             keep.append(url)
             if k != i:
-                for slash in ("", "/"):
-                    text = origin.replace(text, f"<{slash}a{i}>", f"<{slash}a{k}>")
+                text = text.replace(f"<a{i}>", f"<a{k}>").replace(f"</a{i}>", f"</a{k}>")
         if keep:
             b["links"] = keep
         else:
             b.pop("links", None)
-        if audit:
-            audit.save(b, text)
-        b["text"] = str(text)
+        b["text"] = text
 
 
 def _href(el):
@@ -263,25 +286,25 @@ def _inner(el, keep=KEEP_INLINE, note=False):
             if ch.tail:
                 out.append(ch.tail)
 
-    if el.text is not None:
+    if el.text:
         out.append(el.text)
     walk(el)
-    txt = origin.combine(out)
+    txt = "".join(out)
     # Слово, разорванное переносом строки: «self-\n\ndefense». Перенос в html
     # значит пробел, и после схлопывания выходило «self- defense». Настоящий
     # висячий дефис — «short- or long-term» — пишется через пробел, а не через
     # перенос: по этому их и различаем.
-    txt = origin.sub(r"(?<=[^\W\d_])-[ \t]*\n\s*(?=[^\W\d_])", "-", txt)
-    txt = origin.trim(origin.sub(r"\s+", " ", txt))
+    txt = re.sub(r"(?<=[^\W\d_])-[ \t]*\n\s*(?=[^\W\d_])", "-", txt)
+    txt = re.sub(r"\s+", " ", txt).strip()
     # Переносы: сдвоенные — один, крайние — ни к чему, пробелы вокруг — тоже.
-    txt = origin.sub(r"(?:\s*<br>\s*)+", "<br>", txt)
-    txt = origin.sub(r"^<br>|<br>$", "", txt)
+    txt = re.sub(r"(?:\s*<br>\s*)+", "<br>", txt)
+    txt = re.sub(r"^<br>|<br>$", "", txt)
     if note:
-        txt = origin.trim(origin.sub(NOTE_HEAD, "", txt))
+        txt = NOTE_HEAD.sub("", txt).strip()
         # «Проект Гутенберг» заворачивает тело сноски в квадратные скобки —
         # это его вёрстка, а не текст автора.
         if txt.startswith("[") and txt.endswith("]"):
-            txt = origin.trim(origin.sub(r"^\[|\]$", "", txt))
+            txt = txt[1:-1].strip()
     return txt, links
 
 
@@ -302,7 +325,7 @@ def _pre_text(el):
                 out.append(ch.tail)
 
     walk(el)
-    return origin.trim(origin.trim(origin.combine(out), "\n"), right=True)
+    return "".join(out).strip("\n").rstrip()
 
 
 def _is_container(el):
@@ -585,8 +608,8 @@ CELL = " | "
 
 
 def _cell(el):
-    t = origin.replace(_inner(el)[0], "|", "\\|")
-    return origin.combine(["<b>", t, "</b>"]) if re.sub(r"\{.*?\}", "", el.tag) == "th" and t else t
+    t = _inner(el)[0].replace("|", "\\|")
+    return f"<b>{t}</b>" if re.sub(r"\{.*?\}", "", el.tag) == "th" and t else t
 
 
 def _own_rows(el, out):
@@ -631,11 +654,11 @@ def _table_text(el):
                  if re.sub(r"\{.*?\}", "", td.tag) in ("td", "th")]
         text = [_cell(td) for td in cells]
         if any(c.strip() for c in text):
-            rows.append(origin.combine(text, CELL))
+            rows.append(CELL.join(text))
             spans.append([_span(td) for td in cells])
     if all(c == [1, 1] for row in spans for c in row):
         spans = []                       # слияний нет — и хранить нечего
-    return origin.combine(rows, "\n"), spans
+    return "\n".join(rows), spans
 
 
 def _bare(t):
@@ -751,9 +774,9 @@ class _FlowRun:
                 self.filled = len(self.path)
             node = self.nodes[-1]
             if len(node):
-                node[-1].tail = origin.combine([node[-1].tail or "", value])
+                node[-1].tail = (node[-1].tail or "") + value
             else:
-                node.text = origin.combine([node.text or "", value])
+                node.text = (node.text or "") + value
 
 
 def _flow_elements(root, index_roles):
@@ -983,7 +1006,7 @@ def _doc_blocks(root, styles, get_image, stats, index_roles=None):
         txt = _bare(t)
         if not txt:
             continue
-        if WATERMARK.search(txt):
+        if _watermark(txt):
             stats["watermarks"] += 1
             continue
         moved[i] = len(keep)
@@ -993,7 +1016,7 @@ def _doc_blocks(root, styles, get_image, stats, index_roles=None):
     return keep, {a: moved[i] for a, i in anchors.items() if i in moved}
 
 
-def _epub(path, styles=None, encoding=None, ask=None, audit=None):
+def _epub(path, styles=None, encoding=None, ask=None):
     from . import indexing
     zf = zipfile.ZipFile(path)
     # DRM: текст книги зашифрован, читать нечего. Шрифты в encryption.xml —
@@ -1039,7 +1062,8 @@ def _epub(path, styles=None, encoding=None, ask=None, audit=None):
             meta["genre"] = ", ".join(genres)
 
     manifest = {i.get("id"): i for i in opf.find(OPF + "manifest")}
-    spine = [manifest.get(r.get("idref")) for r in opf.find(OPF + "spine")]
+    spine = [manifest[r.get("idref")] for r in opf.find(OPF + "spine")
+             if r.get("idref") in manifest]
 
     cover = None
     for it in manifest.values():
@@ -1057,11 +1081,7 @@ def _epub(path, styles=None, encoding=None, ask=None, audit=None):
     lost = []          # главы, которые не удалось прочитать
     stats = {"watermarks": 0, "junk_pages": 0}
     sec = 0
-    for doc, item in enumerate(spine, 1):
-        if audit:
-            audit.resources[doc] = _zpath(base, item.get("href")) if item is not None else None
-        if item is None:
-            continue
+    for item in spine:
         if "html" not in (item.get("media-type") or ""):
             continue
         name = _zpath(base, item.get("href"))
@@ -1090,8 +1110,6 @@ def _epub(path, styles=None, encoding=None, ask=None, audit=None):
 
         sec += 1
         n = 0
-        if audit:
-            root = audit.document(doc, root, sec)
         roles = indexing.doc_roles(root)
         got, anchors = _doc_blocks(root, styles, get_image, stats, roles)
         at = {}
@@ -1139,9 +1157,6 @@ def _epub(path, styles=None, encoding=None, ask=None, audit=None):
         for i, (kind, text, lnk, note_id, *sp) in enumerate(got):
             n += 1
             blk = {"id": f"s{sec:02d}.b{n:04d}", "kind": kind, "text": text}
-            if audit:
-                audit.save(blk, text)
-                blk["text"] = str(text)
             if lnk:
                 blk["links"] = lnk
             if note_id:
@@ -1173,7 +1188,7 @@ def _epub(path, styles=None, encoding=None, ask=None, audit=None):
                     continue
                 break
     _link_inside(blocks)
-    _prune_links(blocks, audit)
+    _prune_links(blocks)
     if lost and not blocks:
         raise BadBook("ни одна глава epub не прочиталась:\n  "
                       + "\n  ".join(lost[:5]))
@@ -3523,17 +3538,16 @@ def strip_tags(s):
 
 
 def read_book(path, styles=None, encoding=None, ask=None, marks=None, agent=None,
-              confirm=None, log=None, *, audit=None):
+              confirm=None, log=None):
     """Прочитать книгу любого поддерживаемого формата.
 
     `encoding` — если человек указал кодировку руками; `ask` — вызов модели,
     которым разрешаются спорные случаи (см. _decode). Оба необязательны:
     без них работает только разбор по содержимому.
-    Для диагностики EPUB можно передать audit=origin.Collector().
     """
     ext = os.path.splitext(path)[1].lower()
     try:
-        meta, blocks, cover, images = _read_book(path, ext, styles, encoding, ask, marks, agent=agent, audit=audit)
+        meta, blocks, cover, images = _read_book(path, ext, styles, encoding, ask, marks, agent=agent)
         _mark_back(blocks)      # сначала разделы целиком, потом записи
         if ext == ".epub":
             from . import indexing
@@ -3576,9 +3590,9 @@ def visual_pdf(path, agent=None):
     return getattr(agent, "kind", "") in ("claude", "codex", "agy") or os.path.exists(page1)
 
 
-def _read_book(path, ext, styles=None, encoding=None, ask=None, marks=None, agent=None, audit=None):
+def _read_book(path, ext, styles=None, encoding=None, ask=None, marks=None, agent=None):
     if ext == ".epub":
-        return _epub(path, styles, encoding, ask, audit)
+        return _epub(path, styles, encoding, ask)
     if ext == ".fb2":
         return _fb2(path, encoding, ask)
     if ext == ".pdf":
