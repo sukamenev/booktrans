@@ -86,6 +86,7 @@
  "applied_edits": "editing applied: {0} paragraphs",
  "sweep_fixes": "global fixes: {0}",
  "preview_left": "PREVIEW: {0} blocks left in the source language",
+ "ambiguous_notes": "Ambiguous source note keys ({0}). Links to these notes were removed.",
  "notes_n": "notes: {0}",
  "images_n": "images embedded: {0} (places in the text: {1})",
  "review_head": "EDITOR REMARKS — chunks with remarks: {0}",

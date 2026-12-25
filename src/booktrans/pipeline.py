@@ -2728,7 +2728,7 @@ def _lead(it):
     return f"{lead} — {t}"
 
 
-def all_notes(work, order, to=""):
+def all_notes(work, order, to="", *, excluded=()):
     """Все сноски в порядке следования по книге, по одной на блок."""
     got, seen = {}, set()
     src = []
@@ -2742,6 +2742,9 @@ def all_notes(work, order, to=""):
                 src += [(it, sub) for it in
                         json.load(open(f"{d}/{n}", encoding="utf-8")).get(key) or []]
     for it, sub in src:
+        # Исключённый блок не должен занять термин раньше видимого пояснения.
+        if it["block"] in excluded:
+            continue
         key = it["term"].lower()
         if key in seen:
             continue                    # одно понятие объясняем один раз
