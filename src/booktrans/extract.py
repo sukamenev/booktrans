@@ -193,6 +193,30 @@ def _anchor_in(el):
 NOTE_HEAD = re.compile(r"^\s*\[?\s*\d+\s*[.)\]]?\s*\(\s*\)\s*|^\s*\(\s*\)\s*")
 
 
+def _tree_events(root, descend=None):
+    """DFS без рекурсии: вход, собственный текст, выход и хвост ребёнка.
+
+    Решение о спуске принимается после события входа. Даже у пропущенного
+    поддерева остаются выход и хвост; хвост корня в его содержимое не входит.
+    В стеке — действия и итераторы детей, а не вызовы Python.
+    """
+    pending = [("enter", root)]
+    while pending:
+        event, node = pending.pop()
+        if event == "children":
+            try:
+                child = next(node)
+            except StopIteration:
+                continue
+            pending.extend((("children", node), ("tail", child), ("enter", child)))
+            continue
+        yield event, node
+        if event == "enter":
+            pending.append(("exit", node))
+            if descend is None or descend(node):
+                pending.extend((("children", iter(node)), ("text", node)))
+
+
 def _inner(el, keep=KEEP_INLINE, note=False):
     """Содержимое элемента: инлайновая разметка и ярлыки ссылок.
 
@@ -202,64 +226,49 @@ def _inner(el, keep=KEEP_INLINE, note=False):
     out = []
     links = []
 
-    def walk(node):
-        for ch in node:
-            tag = re.sub(r"\{.*?\}", "", ch.tag)
-            if tag in keep:
-                t = {"em": "i", "emphasis": "i", "strong": "b", "del": "s",
-                     "strike": "s", "strikethrough": "s"}.get(tag, tag)
-                out.append(f"<{t}>")
-                if ch.text:
-                    out.append(ch.text)
-                walk(ch)
-                out.append(f"</{t}>")
-            elif tag == "br":
-                # Перенос строки внутри абзаца — разметка, а не пробел:
-                # чат, форум и письмо теряли строки ещё до перевода.
-                out.append("<br>")
-                walk(ch)
-            elif tag in ("td", "th", "tr", "li", "p", "div"):
-                # Соседние ячейки и абзацы, попавшие внутрь одного блока,
-                # разделяем пробелом: иначе слова по краям склеятся.
-                out.append(" ")
-                if ch.text:
-                    out.append(ch.text)
-                walk(ch)
-            elif tag == "a" and (_epub_type(ch) == "backlink" or note):
-                # Обратная ссылка «вернуться к тексту» стоит в конце сноски и
-                # читателю перевода не нужна. Но та же разметка в начале
-                # блока — метка: номер сноски у Wiley, «EXHIBIT 1.1» в подписи
-                # к иллюстрации. Метка остаётся текстом, ссылка снимается.
-                label = "".join(ch.itertext()).strip()
-                if label and len(label) <= 40 and not "".join(out).strip():
-                    if ch.text:
-                        out.append(ch.text)
-                    walk(ch)               # с разметкой: <b>EXHIBIT 1.1</b>
-            elif tag == "a" and _href(ch) and (
-                    _keep_link(_href(ch)) or _epub_type(ch) == "noteref"
-                    or "#" in _href(ch)):
-                href = _href(ch)
-                # Query-строка внешней ссылки — часть адреса: без неё ссылка
-                # на словарную статью вела на голый define.php. У внутренних
-                # ссылок query — мусор вёрстки, режется как раньше.
-                links.append(href if _keep_link(href)
-                             else href.split("?")[0])
-                k = len(links)
-                out.append(f"<a{k}>")
-                if ch.text:
-                    out.append(ch.text)
-                walk(ch)
-                out.append(f"</a{k}>")
-            else:
-                if ch.text:
-                    out.append(ch.text)
-                walk(ch)
-            if ch.tail:
-                out.append(ch.tail)
-
-    if el.text:
-        out.append(el.text)
-    walk(el)
+    frames = []
+    walk_children = True
+    for event, node in _tree_events(el, lambda _: walk_children):
+        if event == "enter":
+            walk_children, include_text, closing = True, True, ""
+            if node is not el:
+                tag = re.sub(r"\{.*?\}", "", node.tag)
+                if tag in keep:
+                    t = {"em": "i", "emphasis": "i", "strong": "b", "del": "s",
+                         "strike": "s", "strikethrough": "s"}.get(tag, tag)
+                    out.append(f"<{t}>")
+                    closing = f"</{t}>"
+                elif tag == "br":
+                    out.append("<br>")
+                    include_text = False
+                elif tag in ("td", "th", "tr", "li", "p", "div"):
+                    # Соседние ячейки и абзацы внутри одного блока не склеиваем.
+                    out.append(" ")
+                elif tag == "a" and (_epub_type(node) == "backlink" or note):
+                    # Начальная метка сноски остаётся, обратная ссылка снимается.
+                    label = "".join(node.itertext()).strip()
+                    walk_children = bool(label and len(label) <= 40
+                                         and not "".join(out).strip())
+                elif tag == "a" and _href(node) and (
+                        _keep_link(_href(node)) or _epub_type(node) == "noteref"
+                        or "#" in _href(node)):
+                    href = _href(node)
+                    # Query внешней ссылки — часть адреса; у внутренних снимаем как прежде.
+                    links.append(href if _keep_link(href) else href.split("?")[0])
+                    k = len(links)
+                    out.append(f"<a{k}>")
+                    closing = f"</a{k}>"
+            frames.append((closing, include_text))
+        elif event == "text":
+            if frames[-1][1] and node.text:
+                out.append(node.text)
+        elif event == "tail":
+            if node.tail:
+                out.append(node.tail)
+        else:
+            closing, _ = frames.pop()
+            if closing:
+                out.append(closing)
     txt = "".join(out)
     # Слово, разорванное переносом строки: «self-\n\ndefense». Перенос в html
     # значит пробел, и после схлопывания выходило «self- defense». Настоящий
@@ -286,16 +295,10 @@ def _pre_text(el):
     """Текст листинга. Переводы строк и отступы сохраняются: в книге по
     программированию они и есть смысл, а `_inner` схлопывает их в пробел."""
     out = []
-
-    def walk(node):
-        if node.text:
-            out.append(node.text)
-        for ch in node:
-            walk(ch)
-            if ch.tail:
-                out.append(ch.tail)
-
-    walk(el)
+    for event, node in _tree_events(el):
+        text = node.text if event == "text" else node.tail if event == "tail" else None
+        if text:
+            out.append(text)
     return "".join(out).strip("\n").rstrip()
 
 
@@ -655,6 +658,153 @@ def _anchors_of(el):
     return out
 
 
+# Здесь допустимы и дочерние блоки, и текст между ними. ul/ol/dl сюда не
+# входят: их содержимое — пункты, а не свободные абзацы.
+FLOW = {"body", "div", "li", "blockquote", "section", "article", "aside",
+        "main", "nav", "header", "footer", "figure", "figcaption", "dt", "dd"}
+FLOW_BOUNDARY = FLOW | BLOCK | {"dl", "menu", "img", "image"}
+
+
+def _foreign_content(el):
+    # HTMLParser не назначает пространства имён SVG/MathML, в отличие от XML.
+    return (el.tag in ("svg", "math")
+            or (el.tag.startswith("{") and not el.tag.startswith(XH)))
+
+
+class _FlowRun:
+    """Участок контейнера и открытые инлайновые обёртки, без изменения DOM."""
+
+    def __init__(self, source):
+        self.source = source
+        self.path = []
+        self.reset()
+
+    @staticmethod
+    def clone(node, first=False):
+        attrs = dict(node.attrib)
+        if not first:
+            attrs.pop("id", None)
+            if re.sub(r"\{.*?\}", "", node.tag) == "a":
+                attrs.pop("name", None)
+        return ET.Element(node.tag, attrs)
+
+    def reset(self):
+        self.root = self.clone(self.source)
+        self.nodes = [self.root]
+        self.trailing = []
+        self.reopened = len(self.path)
+        self.filled = 0  # глубина последней открытой обёртки с текстом
+        for original in self.path:
+            node = self.clone(original)
+            self.nodes[-1].append(node)
+            self.nodes.append(node)
+
+    def finish(self):
+        yield self.root, "run"
+        # Пустые ссылки в конце участка отмечают начало следующего блока.
+        for anchor in self.trailing:
+            yield anchor, "anchor"
+
+    def split(self):
+        # Обёртка, начинающаяся с блока, относится к нему, даже если перед
+        # ней есть текст. Отдаём её якоря после текста, перед самим блоком.
+        pending = None
+        if self.filled < len(self.path):
+            pending = self.clone(self.source)
+            pending.append(self.nodes[self.filled + 1])
+            del self.nodes[self.filled][-1]
+        yield from self.finish()
+        if pending is not None:
+            yield pending, "run"
+        self.reset()
+
+    def enter(self, original):
+        node = self.clone(original, first=True)
+        self.nodes[-1].append(node)
+        self.path.append(original)
+        self.nodes.append(node)
+
+    def exit(self):
+        node = self.nodes.pop()
+        if self.filled < len(self.path) <= self.reopened:
+            # После границы у ссылки может не остаться подписи. Сохраняем
+            # вложенные якоря, но не создаём пустой ярлык в соседнем тексте.
+            if not len(node):
+                del self.nodes[-1][-1]
+            else:
+                node.attrib.pop("href", None)
+                node.attrib.pop("{http://www.w3.org/1999/xlink}href", None)
+        elif (self.filled < len(self.path) and (node.get("id") or node.get("name"))
+              and re.sub(r"\{.*?\}", "", node.tag) == "a"):
+            self.trailing.append(node)
+        self.path.pop()
+        self.filled = min(self.filled, len(self.path))
+        self.reopened = min(self.reopened, len(self.path))
+
+    def text(self, value):
+        if value:
+            if value.strip():
+                self.trailing.clear()
+                self.filled = len(self.path)
+            node = self.nodes[-1]
+            if len(node):
+                node[-1].tail = (node[-1].tail or "") + value
+            else:
+                node.text = (node.text or "") + value
+
+
+def _flow_elements(root, index_roles):
+    """Один DFS: готовые блоки, контейнеры и их собственные текстовые участки.
+
+    Готовые div/li, сноски, таблицы, листинги и указатели оставляют прежнюю
+    обработку потомков. Инлайновая обёртка разрезается только у границы блока;
+    её id/name относятся к началу содержимого. Обход и сборка работают со стеками.
+    """
+    contexts = []
+    walk_children = True
+    for event, el in _tree_events(root, lambda _: walk_children):
+        if event == "enter":
+            walk_children = True
+            owner = contexts[-1][1] if contexts else None
+            legacy = contexts[-1][2] if contexts else False
+            tag = re.sub(r"\{.*?\}", "", el.tag)
+            if legacy:
+                contexts.append(("element", None, True))
+                yield el, "element"
+            elif (owner is not None and tag not in FLOW_BOUNDARY
+                  and not _foreign_content(el)):
+                if tag in DROP:
+                    walk_children = False
+                    contexts.append(("skip", None, False))
+                else:
+                    owner.enter(el)
+                    contexts.append(("inline", owner, False))
+            else:
+                if owner is not None:
+                    yield from owner.split()
+                if (_epub_type(el) in NOTE_TYPES or id(el) in index_roles
+                        or tag in ("table", "pre") or _foreign_content(el)
+                        or (tag in ("div", "li") and not _is_container(el))):
+                    contexts.append(("element", None, True))
+                    yield el, "element"
+                elif tag in FLOW:
+                    contexts.append(("container", _FlowRun(el), False))
+                    yield el, "container"
+                else:
+                    contexts.append(("element", None, False))
+                    yield el, "element"
+        elif event in ("text", "tail"):
+            owner = contexts[-1][1] if contexts else None
+            if owner is not None:
+                owner.text(el.text if event == "text" else el.tail)
+        else:
+            kind, owner, _ = contexts.pop()
+            if kind == "inline":
+                owner.exit()
+            elif kind == "container":
+                yield from owner.finish()
+
+
 def _doc_blocks(root, styles, get_image, stats, index_roles=None):
     """Блоки одного документа html или xhtml.
 
@@ -678,6 +828,7 @@ def _doc_blocks(root, styles, get_image, stats, index_roles=None):
                 if ch is not node and id(ch) not in index_roles:
                     inside_index.add(id(ch))
     anchors = {}                 # якорь -> какой по счёту блок его несёт
+    following = {}
     prev_anchor = ""
     for el in root.iter():
         # Таблицу берём целиком, как и сноску: иначе её абзацы выйдут ещё и
@@ -686,7 +837,12 @@ def _doc_blocks(root, styles, get_image, stats, index_roles=None):
             for ch in el.iter():
                 if ch is not el:
                     inside_note.add(id(ch))
-    for el in root.iter():
+    for el, mode in _flow_elements(root, index_roles):
+        if mode == "anchor":
+            for key in (el.get("id"), el.get("name")):
+                if key:
+                    following[key] = len(got)
+            continue
         if id(el) in inside_note or id(el) in inside_index:
             continue
         if id(el) in index_roles:
@@ -722,6 +878,17 @@ def _doc_blocks(root, styles, get_image, stats, index_roles=None):
         if not (tag == "a" and "".join(el.itertext()).strip()):
             for a in _anchors_of(el):
                 anchors[a] = len(got)
+        if mode == "container":
+            continue
+        if mode == "run":
+            # Инлайн отдельно не обходим. Перед сноской важен последний
+            # пустой якорь, как при обходе исходных элементов по очереди.
+            for child in el.iter():
+                if child.get("id"):
+                    anchors[child.get("id")] = len(got)
+                    if (re.sub(r"\{.*?\}", "", child.tag) == "a"
+                            and not (child.text or "").strip()):
+                        prev_anchor = child.get("id")
         if tag == "hr":
             got.append(("break", "", [], ""))
             continue
@@ -759,12 +926,16 @@ def _doc_blocks(root, styles, get_image, stats, index_roles=None):
             if t:
                 got.append(("code", t, [], ""))
             continue
-        if tag not in ("h1", "h2", "h3", "h4", "h5", "h6", "p", "div", "li"):
+        # Новые контейнеры дают текст только через свои участки. Потомки
+        # готового div/li и чужих пространств имён разбираются как прежде.
+        text_tags = FLOW if mode == "run" else {
+            "h1", "h2", "h3", "h4", "h5", "h6", "p", "div", "li"}
+        if tag not in text_tags:
             continue
         if _is_container(el):
             continue                      # контейнер, а не абзац
         text, links = _inner(el)
-        if not text:
+        if not text or (mode == "run" and not _bare(text)):
             continue
         cls = (el.get("class") or "").strip()
         mapped = (styles or {}).get(f"{tag}|{cls}")
@@ -813,6 +984,8 @@ def _doc_blocks(root, styles, get_image, stats, index_roles=None):
             continue
         moved[i] = len(keep)
         keep.append((k, t, l, nid_, *sp))
+    # Если следующего блока нет, оставляем якорь на последнем тексте.
+    anchors.update((a, i) for a, i in following.items() if i in moved)
     return keep, {a: moved[i] for a, i in anchors.items() if i in moved}
 
 
