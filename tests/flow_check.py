@@ -66,12 +66,13 @@ def doc(body, styles=None):
 
 class FlowCheck(unittest.TestCase):
     def read_synthetic(self, ext, body, styles=None, picture=False):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             path = Path(directory) / ('test.' + ext)
             if ext == 'epub':
                 epub(path, body, picture=picture)
             else:
-                path.write_text(xhtml(body), encoding='utf-8')
+                # Байтами: текстовый режим на Windows превратил бы \n в \r\n.
+                path.write_bytes(xhtml(body).encode('utf-8'))
                 if picture:
                     (path.parent / 'pic.png').write_bytes(PIXEL)
             return E.read_book(str(path), styles=styles)[1]
