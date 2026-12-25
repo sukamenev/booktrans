@@ -22,6 +22,7 @@ import xml.etree.ElementTree as ET
 
 
 
+from . import provenance as origin
 from .tune import (BACK_DIGITS, BACK_LEN, BACK_MIN, BACK_TAIL, CAPTION_MAX,
                    COL_LINES, COL_PAGES, COVER_AREA, COVER_WORDS,
                    HEAD_GAP, HEAD_LETTERS, HEAD_MAX,
@@ -139,7 +140,7 @@ def _link_inside(blocks):
     return n
 
 
-def _prune_links(blocks):
+def _prune_links(blocks, audit=None):
     """Снять ярлыки внутренних ссылок, которые никуда не ведут.
 
     Внутренние ссылки держатся ради сносок. Но ими же размечена навигация:
@@ -154,20 +155,25 @@ def _prune_links(blocks):
         if not links:
             continue
         keep, text, k = [], b["text"], 0
+        if audit:
+            text = origin.Text(text, audit.blocks[b["id"]])
         for i, url in enumerate(links, 1):
             internal = "#" in url and not url.startswith("http")
             if internal and url.split("#", 1)[1] not in anchors:
-                text = re.sub(rf"</?a{i}>", "", text)
+                text = origin.sub(rf"</?a{i}>", "", text)
                 continue
             k += 1
             keep.append(url)
             if k != i:
-                text = text.replace(f"<a{i}>", f"<a{k}>").replace(f"</a{i}>", f"</a{k}>")
+                for slash in ("", "/"):
+                    text = origin.replace(text, f"<{slash}a{i}>", f"<{slash}a{k}>")
         if keep:
             b["links"] = keep
         else:
             b.pop("links", None)
-        b["text"] = text
+        if audit:
+            audit.save(b, text)
+        b["text"] = str(text)
 
 
 def _href(el):
@@ -257,25 +263,25 @@ def _inner(el, keep=KEEP_INLINE, note=False):
             if ch.tail:
                 out.append(ch.tail)
 
-    if el.text:
+    if el.text is not None:
         out.append(el.text)
     walk(el)
-    txt = "".join(out)
+    txt = origin.combine(out)
     # Слово, разорванное переносом строки: «self-\n\ndefense». Перенос в html
     # значит пробел, и после схлопывания выходило «self- defense». Настоящий
     # висячий дефис — «short- or long-term» — пишется через пробел, а не через
     # перенос: по этому их и различаем.
-    txt = re.sub(r"(?<=[^\W\d_])-[ \t]*\n\s*(?=[^\W\d_])", "-", txt)
-    txt = re.sub(r"\s+", " ", txt).strip()
+    txt = origin.sub(r"(?<=[^\W\d_])-[ \t]*\n\s*(?=[^\W\d_])", "-", txt)
+    txt = origin.trim(origin.sub(r"\s+", " ", txt))
     # Переносы: сдвоенные — один, крайние — ни к чему, пробелы вокруг — тоже.
-    txt = re.sub(r"(?:\s*<br>\s*)+", "<br>", txt)
-    txt = re.sub(r"^<br>|<br>$", "", txt)
+    txt = origin.sub(r"(?:\s*<br>\s*)+", "<br>", txt)
+    txt = origin.sub(r"^<br>|<br>$", "", txt)
     if note:
-        txt = NOTE_HEAD.sub("", txt).strip()
+        txt = origin.trim(origin.sub(NOTE_HEAD, "", txt))
         # «Проект Гутенберг» заворачивает тело сноски в квадратные скобки —
         # это его вёрстка, а не текст автора.
         if txt.startswith("[") and txt.endswith("]"):
-            txt = txt[1:-1].strip()
+            txt = origin.trim(origin.sub(r"^\[|\]$", "", txt))
     return txt, links
 
 
@@ -296,7 +302,7 @@ def _pre_text(el):
                 out.append(ch.tail)
 
     walk(el)
-    return "".join(out).strip("\n").rstrip()
+    return origin.trim(origin.trim(origin.combine(out), "\n"), right=True)
 
 
 def _is_container(el):
@@ -579,8 +585,8 @@ CELL = " | "
 
 
 def _cell(el):
-    t = _inner(el)[0].replace("|", "\\|")
-    return f"<b>{t}</b>" if re.sub(r"\{.*?\}", "", el.tag) == "th" and t else t
+    t = origin.replace(_inner(el)[0], "|", "\\|")
+    return origin.combine(["<b>", t, "</b>"]) if re.sub(r"\{.*?\}", "", el.tag) == "th" and t else t
 
 
 def _own_rows(el, out):
@@ -625,11 +631,11 @@ def _table_text(el):
                  if re.sub(r"\{.*?\}", "", td.tag) in ("td", "th")]
         text = [_cell(td) for td in cells]
         if any(c.strip() for c in text):
-            rows.append(CELL.join(text))
+            rows.append(origin.combine(text, CELL))
             spans.append([_span(td) for td in cells])
     if all(c == [1, 1] for row in spans for c in row):
         spans = []                       # слияний нет — и хранить нечего
-    return "\n".join(rows), spans
+    return origin.combine(rows, "\n"), spans
 
 
 def _bare(t):
@@ -745,9 +751,9 @@ class _FlowRun:
                 self.filled = len(self.path)
             node = self.nodes[-1]
             if len(node):
-                node[-1].tail = (node[-1].tail or "") + value
+                node[-1].tail = origin.combine([node[-1].tail or "", value])
             else:
-                node.text = (node.text or "") + value
+                node.text = origin.combine([node.text or "", value])
 
 
 def _flow_elements(root, index_roles):
@@ -987,7 +993,7 @@ def _doc_blocks(root, styles, get_image, stats, index_roles=None):
     return keep, {a: moved[i] for a, i in anchors.items() if i in moved}
 
 
-def _epub(path, styles=None, encoding=None, ask=None):
+def _epub(path, styles=None, encoding=None, ask=None, audit=None):
     from . import indexing
     zf = zipfile.ZipFile(path)
     # DRM: текст книги зашифрован, читать нечего. Шрифты в encryption.xml —
@@ -1033,8 +1039,7 @@ def _epub(path, styles=None, encoding=None, ask=None):
             meta["genre"] = ", ".join(genres)
 
     manifest = {i.get("id"): i for i in opf.find(OPF + "manifest")}
-    spine = [manifest[r.get("idref")] for r in opf.find(OPF + "spine")
-             if r.get("idref") in manifest]
+    spine = [manifest.get(r.get("idref")) for r in opf.find(OPF + "spine")]
 
     cover = None
     for it in manifest.values():
@@ -1052,7 +1057,11 @@ def _epub(path, styles=None, encoding=None, ask=None):
     lost = []          # главы, которые не удалось прочитать
     stats = {"watermarks": 0, "junk_pages": 0}
     sec = 0
-    for item in spine:
+    for doc, item in enumerate(spine, 1):
+        if audit:
+            audit.resources[doc] = _zpath(base, item.get("href")) if item is not None else None
+        if item is None:
+            continue
         if "html" not in (item.get("media-type") or ""):
             continue
         name = _zpath(base, item.get("href"))
@@ -1081,6 +1090,8 @@ def _epub(path, styles=None, encoding=None, ask=None):
 
         sec += 1
         n = 0
+        if audit:
+            root = audit.document(doc, root, sec)
         roles = indexing.doc_roles(root)
         got, anchors = _doc_blocks(root, styles, get_image, stats, roles)
         at = {}
@@ -1128,6 +1139,9 @@ def _epub(path, styles=None, encoding=None, ask=None):
         for i, (kind, text, lnk, note_id, *sp) in enumerate(got):
             n += 1
             blk = {"id": f"s{sec:02d}.b{n:04d}", "kind": kind, "text": text}
+            if audit:
+                audit.save(blk, text)
+                blk["text"] = str(text)
             if lnk:
                 blk["links"] = lnk
             if note_id:
@@ -1159,7 +1173,7 @@ def _epub(path, styles=None, encoding=None, ask=None):
                     continue
                 break
     _link_inside(blocks)
-    _prune_links(blocks)
+    _prune_links(blocks, audit)
     if lost and not blocks:
         raise BadBook("ни одна глава epub не прочиталась:\n  "
                       + "\n  ".join(lost[:5]))
@@ -3509,16 +3523,17 @@ def strip_tags(s):
 
 
 def read_book(path, styles=None, encoding=None, ask=None, marks=None, agent=None,
-              confirm=None, log=None):
+              confirm=None, log=None, *, audit=None):
     """Прочитать книгу любого поддерживаемого формата.
 
     `encoding` — если человек указал кодировку руками; `ask` — вызов модели,
     которым разрешаются спорные случаи (см. _decode). Оба необязательны:
     без них работает только разбор по содержимому.
+    Для диагностики EPUB можно передать audit=origin.Collector().
     """
     ext = os.path.splitext(path)[1].lower()
     try:
-        meta, blocks, cover, images = _read_book(path, ext, styles, encoding, ask, marks, agent=agent)
+        meta, blocks, cover, images = _read_book(path, ext, styles, encoding, ask, marks, agent=agent, audit=audit)
         _mark_back(blocks)      # сначала разделы целиком, потом записи
         if ext == ".epub":
             from . import indexing
@@ -3561,9 +3576,9 @@ def visual_pdf(path, agent=None):
     return getattr(agent, "kind", "") in ("claude", "codex", "agy") or os.path.exists(page1)
 
 
-def _read_book(path, ext, styles=None, encoding=None, ask=None, marks=None, agent=None):
+def _read_book(path, ext, styles=None, encoding=None, ask=None, marks=None, agent=None, audit=None):
     if ext == ".epub":
-        return _epub(path, styles, encoding, ask)
+        return _epub(path, styles, encoding, ask, audit)
     if ext == ".fb2":
         return _fb2(path, encoding, ask)
     if ext == ".pdf":
