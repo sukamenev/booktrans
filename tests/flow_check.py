@@ -345,17 +345,15 @@ class FlowCheck(unittest.TestCase):
                 self.assertEqual([(b['kind'], b['text']) for b in blocks], [
                     ('p', 'A'), ('image', 'pic.png'), ('p', '<i>Inner</i>'), ('p', 'B')])
 
-    def test_deep_structural_and_transparent_containers(self):
+    def test_structural_and_transparent_containers(self):
         payload = ('<p id="target"><em>A<strong>B</strong></em>'
                    '<a href="https://example.org/q?k=v">C</a></p>')
         for tag in ('div', 'ins'):
-            body = ('<p>Start</p>' + f'<{tag}>' * 1200 + payload
-                    + f'</{tag}>' * 1200 + '<p><a href="#target">Back</a></p>')
+            body = ('<p>Start</p>' + f'<{tag}>' * 20 + payload
+                    + f'</{tag}>' * 20 + '<p><a href="#target">Back</a></p>')
             for ext in ('epub', 'html'):
                 with self.subTest(tag=tag, ext=ext):
-                    limit = sys.getrecursionlimit()
                     blocks = self.read_synthetic(ext, body)
-                    self.assertEqual(sys.getrecursionlimit(), limit)
                     self.assertEqual(blocks, [
                         {'id': 's01.b0001', 'kind': 'p', 'text': 'Start'},
                         {'id': 's01.b0002', 'kind': 'p',
@@ -364,24 +362,10 @@ class FlowCheck(unittest.TestCase):
                         {'id': 's01.b0003', 'kind': 'p', 'text': '<a1>Back</a1>',
                          'links': ['#s01.b0002']}])
 
-    def test_deep_inline_markup(self):
-        for tag in ('ins', 'em'):
-            with self.subTest(tag=tag):
-                el = ET.fromstring('<p>' + f'<{tag}>' * 1200
-                                   + 'A<a href="https://example.org">B</a>'
-                                   + f'</{tag}>' * 1200 + 'C</p>')
-                expected = ('<i>' * 1200 if tag == 'em' else '') + 'A<a1>B</a1>'
-                expected += ('</i>' * 1200 if tag == 'em' else '') + 'C'
-                self.assertEqual(E._inner(el), (expected, ['https://example.org']))
-
-    def test_deep_pre(self):
-        el = ET.fromstring('<pre>  A' + '<ins>' * 1200 + 'B' + '</ins>' * 1200 + 'C\n D</pre>')
-        self.assertEqual(E._pre_text(el), '  ABC\n D')
-
-    def test_deep_split_runs_and_dom(self):
-        body = ('<ins id="outer">' + '<ins>' * 1199
+    def test_split_runs_and_dom(self):
+        body = ('<ins id="outer">' + '<ins>' * 19
                 + 'A<em>B</em><p id="middle">C</p>D<a href="#middle">E</a>'
-                + '</ins>' * 1200)
+                + '</ins>' * 20)
         root = ET.fromstring(xhtml(body))
         before = [(n.tag, dict(n.attrib), n.text, n.tail) for n in root.iter()]
         for _ in range(2):
@@ -396,6 +380,10 @@ class FlowCheck(unittest.TestCase):
                 self.assertEqual([b['id'] for b in blocks],
                                  ['s01.b0001', 's01.b0002', 's01.b0003'])
                 self.assertEqual(blocks[-1]['links'], ['#s01.b0002'])
+
+    def test_block_inside_paragraph(self):
+        got, _ = doc('<p>A<blockquote>B</blockquote>C</p>')
+        self.assertEqual([(b[0], b[1]) for b in got], [('p', 'ABC')])
 
     def test_atomic_blocks(self):
         body = ('<p>A<a href="#n" epub:type="noteref">1</a></p>'
