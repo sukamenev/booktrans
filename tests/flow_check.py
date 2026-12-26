@@ -66,7 +66,8 @@ def doc(body, styles=None):
 
 class FlowCheck(unittest.TestCase):
     def read_synthetic(self, ext, body, styles=None, picture=False):
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
+        options = {'ignore_cleanup_errors': True} if sys.version_info >= (3, 10) else {}
+        with tempfile.TemporaryDirectory(**options) as directory:
             path = Path(directory) / ('test.' + ext)
             if ext == 'epub':
                 epub(path, body, picture=picture)
@@ -76,6 +77,65 @@ class FlowCheck(unittest.TestCase):
                 if picture:
                     (path.parent / 'pic.png').write_bytes(PIXEL)
             return E.read_book(str(path), styles=styles)[1]
+
+    def test_menu_items(self):
+        for ext in ('epub', 'html'):
+            for body, expected in [
+                ('<div><menu><li>B</li></menu></div><p>C</p>', ['B', 'C']),
+                ('<div><menu><li>B</li><li>B</li></menu></div>', ['B', 'B']),
+            ]:
+                with self.subTest(ext=ext, body=body):
+                    blocks = self.read_synthetic(ext, body)
+                    self.assertEqual([b['text'] for b in blocks], expected)
+                    self.assertNotEqual(blocks[0]['id'], blocks[1]['id'])
+
+    def test_menu_link(self):
+        content = 'A<menu><li><a href="#target"><em>B</em></a></li><li id="target">C</li></menu>D'
+        for ext in ('epub', 'html'):
+            for wrapper in ('<div>{}</div>', '<ul><li>{}</li></ul>'):
+                with self.subTest(ext=ext, wrapper=wrapper):
+                    blocks = self.read_synthetic(ext, wrapper.format(content))
+                    self.assertEqual([b['text'] for b in blocks], ['A', '<a1><i>B</i></a1>', 'C', 'D'])
+                    self.assertEqual([b.get('links', []) for b in blocks],
+                                     [[], ['#' + blocks[2]['id']], [], []])
+
+    def test_existing_lists(self):
+        link = '<a href="https://example.org/a"><em>B</em></a>'
+        for ext in ('epub', 'html'):
+            for body in ('<menu><li>{}</li></menu>',
+                         '<div><menu><li><p>{}</p></li></menu></div>',
+                         '<div><ul><li>{}</li></ul></div>',
+                         '<div><ol><li>{}</li></ol></div>'):
+                with self.subTest(ext=ext, body=body):
+                    markup = body.format(link) + '<div>A<menu></menu>B</div>'
+                    self.assertEqual(self.read_synthetic(ext, markup), [
+                        {'id': 's01.b0001', 'kind': 'p', 'text': '<a1><i>B</i></a1>',
+                         'links': ['https://example.org/a']},
+                        {'id': 's01.b0002', 'kind': 'p', 'text': 'AB'}])
+
+    def test_menu_in_template(self):
+        body = '<div><template><menu><li></li></menu></template>A<menu></menu>B</div>'
+        for ext in ('epub', 'html'):
+            with self.subTest(ext=ext):
+                self.assertEqual(self.read_synthetic(ext, body),
+                                 [{'id': 's01.b0001', 'kind': 'p', 'text': 'AB'}])
+
+    def test_menu_skip(self):
+        body = '<div>A<menu><li class="omit">B</li><li>C</li></menu>D</div>'
+        for ext in ('epub', 'html'):
+            with self.subTest(ext=ext):
+                blocks = self.read_synthetic(ext, body, styles={'li|omit': 'skip'})
+                self.assertEqual([b['text'] for b in blocks], ['A', 'C', 'D'])
+
+    def test_menu_styles(self):
+        def samples(tag):
+            body = f'<div class="outer">A<{tag}><li class="item">B</li><li>C</li></{tag}>D</div>'
+            seen = {}
+            E._scan_doc(ET.fromstring(xhtml(body)), seen)
+            return {key: rec['samples'] for key, rec in seen.items()}
+
+        self.assertEqual(samples('ul'), {('li', 'item'): ['B'], ('li', ''): ['C']})
+        self.assertEqual(samples('menu'), samples('ul'))
 
     def test_mixed_containers(self):
         for tag in ('body', 'div', 'section', 'article', 'aside', 'main',
