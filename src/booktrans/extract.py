@@ -341,10 +341,18 @@ def _is_container(el):
     """
     if re.sub(r"\{.*?\}", "", el.tag) not in ("div", "li") or not len(el):
         return False
+    hidden_menus = set()
     for ch in el.iter():
         if ch is el:
             continue
-        if re.sub(r"\{.*?\}", "", ch.tag) in (
+        tag = re.sub(r"\{.*?\}", "", ch.tag)
+        # Пустое menu и списки внутри template не разделяют текст обёртки.
+        if tag == "template":
+            hidden_menus.update(node for node in ch.iter() if node.tag in ("menu", XH + "menu"))
+        if (ch.tag in ("menu", XH + "menu") and ch not in hidden_menus
+                and any(item.tag in ("li", XH + "li") for item in ch)):
+            return True
+        if tag in (
             "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "table", "ul", "ol",
             "blockquote", "section", "article", "aside", "nav", "figure", "header", "footer", "hr", "pre"
         ):
