@@ -50,7 +50,7 @@ builds the output. Interrupt and rerun the same command to resume.
 ordinary Windows CMD/PowerShell. Use `booktrans --to ru --ui ru` instead of
 `booktrans_ru`, and `booktrans --profile agy` (or another profile) instead of `bt_*`.
 
-`--agent claude|agy|codex` selects an agent's built-in model defaults, not a
+`--agent claude|agy|codex|opencode` selects an agent's built-in model defaults, not a
 profile. API access and custom CLIs are also supported; see [Profiles](#profiles)
 and [Per-pass models](#per-pass-models).
 
@@ -988,7 +988,7 @@ Hebrew and Arabic tables, plus East Asian `shift_jis`, `euc_jp`, `gb18030`,
 --bench-runs N        how many times to translate and judge the benchmark text; the mean is reported (default 3)
 --bench-stats [VER]   pass rate of every benchmark check over finished runs here (or in -w); VER: exact key version(s), comma-separated; "1.4." takes the whole 1.4.N branch
 --judge ID            judge model for the benchmark (default codex:gpt-6.2-sol:medium, backup claude:claude-opus-5-5:medium)
---agent NAME          agent: claude|agy|codex|openrouter|openai|cmd
+--agent NAME          agent: claude|agy|codex|opencode|openrouter|openai|cmd
 --agent-cmd 'CMD'     your own command: {system} or {system_file}
 --jobs N              threads for editing, verification and footnotes
 --scout-jobs N        threads for scouting parts (off by default — see "Scouting can too")
@@ -1069,6 +1069,25 @@ no cost in dollars — only token counts, when the endpoint reports them.
 Reasoning leaked into the reply as `<think>…</think>` is stripped, and
 [OpenCode Go](https://opencode.ai/docs/go/) gets the session header it requires.
 `./booktrans --check --agent openai` says whether the URL and the key are found.
+
+## OpenCode CLI
+
+The [OpenCode](https://opencode.ai) 2.x command-line agent is reached with
+`--agent opencode`. Provider connections and keys stay inside OpenCode;
+BookTrans runs `opencode run` as a separate archived session with no tools and
+its own agent `booktrans-text`. The model is in OpenCode's format, from
+`opencode models`; without `--model` OpenCode's default model is used. Effort
+is a `#` variant or the `--effort` flag:
+
+```bash
+./booktrans book.epub --agent opencode --model opencode-go/deepseek-v4.1-flash
+./booktrans book.epub --agent opencode --model opencode-go/glm-5.3 --effort high
+./booktrans book.epub --agent agy --editor opencode:opencode-go/glm-5.3:high
+```
+
+The agent works for any pass, including markup and page recognition
+(`--ocrmodel`). `./booktrans --check --agent opencode` says whether the
+`opencode` command is found.
 
 ## Your own agent
 

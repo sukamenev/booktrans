@@ -52,7 +52,7 @@ pdf, md или txt, на выходе готовая книга в epub, fb2, ht
 напрямую не работают. Там запускайте `booktrans --to ru --ui ru` вместо
 `booktrans_ru` и `booktrans --profile agy` (или другой профиль) вместо `bt_*`.
 
-`--agent claude|agy|codex` выбирает встроенные модели агента, а не профиль.
+`--agent claude|agy|codex|opencode` выбирает встроенные модели агента, а не профиль.
 Доступны также API и собственные CLI; см. [Профили](#профили) и
 [Модели по проходам](#модели-по-проходам).
 
@@ -976,7 +976,7 @@ BookTrans отвечает за перевод и постоянные иден�
 --ocrfixer ID         модель, правящая дефекты распознавания в оригинале
 --ocrmodel ID         модель, читающая страницы pdf с картинки
 --model ID            модель для всех проходов
---agent ИМЯ           агент: claude|agy|codex|openrouter|openai|cmd
+--agent ИМЯ           агент: claude|agy|codex|opencode|openrouter|openai|cmd
 --agent-cmd 'CMD'     своя команда: {system} или {system_file}
 --jobs N              потоков на редактуре, сверке и сносках
 --scout-jobs N        потоков на разборах частей разведки (по умолчанию выключено — см. «Разведка тоже умеет»)
@@ -1066,6 +1066,25 @@ export OPENAI_API_KEY=sk-…
 тегом `<think>…</think>`, снимаются; [OpenCode Go](https://opencode.ai/docs/go/)
 получает обязательный для него заголовок сеанса.
 `./booktrans --check --agent openai` говорит, найдены ли адрес и ключ.
+
+## OpenCode CLI
+
+Консольный агент [OpenCode](https://opencode.ai) 2.x подключается ключом
+`--agent opencode`. Подключения и ключи провайдеров остаются в самом OpenCode;
+BookTrans запускает `opencode run` отдельной архивной сессией без инструментов
+и своим агентом `booktrans-text`. Модель — в формате OpenCode, из
+`opencode models`; без `--model` берётся модель OpenCode по умолчанию.
+Усилие указывается вариантом через `#` или ключом `--effort`:
+
+```bash
+./booktrans книга.epub --agent opencode --model opencode-go/deepseek-v4.1-flash
+./booktrans книга.epub --agent opencode --model opencode-go/glm-5.3 --effort high
+./booktrans книга.epub --agent agy --editor opencode:opencode-go/glm-5.3:high
+```
+
+Агент подходит для любого прохода, включая разметку и чтение страниц
+(`--ocrmodel`). `./booktrans --check --agent opencode` говорит, найдена ли
+команда `opencode`.
 
 ## Свой агент
 

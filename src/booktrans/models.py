@@ -34,7 +34,7 @@ def family(model):
     return name
 
 
-AGENTS = ("claude", "agy", "codex", "openrouter", "openai", "cmd")
+AGENTS = ("claude", "agy", "codex", "opencode", "openrouter", "openai", "cmd")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # Проходы опознавательные, а не сочинительные: разобрать вёрстку, увидеть
 # порчу распознавания и прочитать страницу умеет и самая дешёвая модель
