@@ -436,6 +436,40 @@ def link_targets(blocks):
             if u.startswith("#")}
 
 
+def _note_key(url):
+    # Относительная ссылка EPUB может вести в другой документ книги.
+    if url.startswith("//") or re.match(r"^[a-zA-Z][\w+.-]*:", url):
+        return ""
+    return url.partition("#")[2]
+
+
+def _anchor_explanation(text, bid, note, *, outside_link=True):
+    """Оставить один знак пояснения и при необходимости вынести его за ссылку."""
+    if not isinstance(note, dict):
+        return output.strip_note_marks(text)
+    text = output.anchor_note(text, bid, note.get("terms"))
+    if not outside_link:
+        return text
+    token = output.NOTE_AT.format(bid)
+    return re.sub(r"<a(\d+)>.*?</a\1>",
+                  lambda m: m[0].replace(token, "") + token if token in m[0] else m[0],
+                  text, flags=re.S)
+
+
+def _resolve_notes(text, links, notes_map):
+    """Сопоставить позиции в тексте с адресами, сохранив словесные подписи."""
+    resolved = list(links or ())
+    for i, url in enumerate(resolved, 1):
+        target = notes_map.get(_note_key(url))
+        if target:
+            anchor, num = target
+            resolved[i - 1] = "#" + anchor
+            text = re.sub(rf"(<a{i}>(?:\s|<[a-z]+>|\[)*)\d+"
+                          rf"((?:\s|</[a-z]+>|\])*</a{i}>)",
+                          rf"\g<1>{num}\g<2>", text)
+    return text, resolved
+
+
 def build_book(work, meta, blocks, cover, dest, log, partial=False, images=None,
                source_pdf=None, image_format="auto"):
     from . import indexing
@@ -531,7 +565,25 @@ def build_book(work, meta, blocks, cover, dest, log, partial=False, images=None,
     # оговорка у цитаты — тоже строка для читателя.
     code = meta.get("target_lang", "ru")
     st = lang.book_strings(code)
-    if separate:
+    # сборка нужного формата по расширению. `.fb2.zip` — двойное: fb2 в
+    # архиве, как его и раздают библиотеки. Оно вдвое легче: fb2 — простой
+    # XML-файл, и картинки в нём лежат текстом, в base64.
+    ext = os.path.splitext(dest)[1].lower()
+    if ext == ".zip":
+        ext = os.path.splitext(os.path.splitext(dest)[0])[1].lower() + ext
+    linked = ext in (".epub", ".html", ".htm", ".md", ".markdown", ".fb2", ".fb2.zip")
+    keys = Counter(b.get("note_id") or b["id"] for b in blocks
+                   if linked and b["kind"] == "note" and not b.get("drop"))
+    excluded = {b.get("note_id") or b["id"] for b in blocks
+                if linked and b["kind"] == "note" and b.get("drop")} - keys.keys()
+    ambiguous = {key for key, count in keys.items() if count > 1}
+    if ambiguous:
+        log("  " + lang.T("ambiguous_notes", len(ambiguous)))
+    unavailable = ambiguous | excluded
+    if unavailable:
+        blocks = [dict(b, links=["" if _note_key(u) in unavailable else u for u in b["links"]])
+                  if b.get("links") else b for b in blocks]
+    if separate and not keys:
         st = dict(st, notes_title=st.get("translation_notes_title", st.get("notes_title", "Notes")))
 
     # Многоточия — к одному виду, если правила языка его задают. Правится
@@ -545,7 +597,8 @@ def build_book(work, meta, blocks, cover, dest, log, partial=False, images=None,
                 tr[k] = lang.ellipsis(tr[k], glyph, mark)
 
     order = {b["id"]: i for i, b in enumerate(blocks)}
-    notes = all_notes(work, order, to)
+    dropped = {b["id"] for b in blocks if linked and b.get("drop")}
+    notes = all_notes(work, order, to, excluded=dropped)
     notes = {k: v for k, v in notes.items() if k in tr}
     if glyph:
         for v in notes.values():
@@ -572,13 +625,28 @@ def build_book(work, meta, blocks, cover, dest, log, partial=False, images=None,
     note_seq = []            # (якорь, номер, текст, из_книги_ли)
     nid = {}                 # блок -> якорь (сноска конвейера)
     notes_map = {}           # якорь из epub -> наш якорь (авторская)
+    source_notes = {}       # якорь -> (ID исходного блока, ссылки)
+    render_source_notes = linked and ext not in (".fb2", ".fb2.zip")
     added_no = 0
     for b in blocks:
+        if linked and b.get("drop"):
+            continue
         if b["kind"] == "note":
             a = f"n{len(note_seq) + 1}"
-            notes_map[b.get("note_id") or b["id"]] = (a, len(note_seq) + 1)
-            note_seq.append((a, len(note_seq) + 1, tr.get(b["id"], b["text"]), True))
-        elif b["id"] in notes:
+            key = b.get("note_id") or b["id"]
+            if key not in ambiguous:
+                notes_map[key] = (a, len(note_seq) + 1)
+            bid = b["id"]
+            if linked:
+                source_notes[a] = (bid, b.get("links") or [])
+            body = tr.get(bid, b["text"])
+            if render_source_notes:
+                body = _anchor_explanation(body, bid, notes.get(bid))
+            note_seq.append((a, len(note_seq) + 1, body, True))
+            if not render_source_notes:
+                continue
+        # У авторской сноски может быть своё переводческое пояснение.
+        if b["id"] in notes:
             a = f"n{len(note_seq) + 1}"
             nid[b["id"]] = a
             v = notes[b["id"]]
@@ -586,15 +654,18 @@ def build_book(work, meta, blocks, cover, dest, log, partial=False, images=None,
             note_seq.append((a, added_no if separate else len(note_seq) + 1,
                              v["text"] if isinstance(v, dict) else v,
                              bool(isinstance(v, dict) and v.get("source_only"))))
+    if linked:
+        notes = {bid: notes[bid] for bid in nid}
+    # Все адреса известны, в том числе для циклических ссылок.
+    for i, (anchor, num, body, source) in enumerate(note_seq):
+        if anchor in source_notes:
+            bid, links = source_notes[anchor]
+            body, links = _resolve_notes(body, links, notes_map)
+            source_notes[anchor] = (bid, links)
+            note_seq[i] = (anchor, num, body, source)
     if notes:
         log("  " + lang.T("notes_n", len(notes)))
 
-    # сборка нужного формата по расширению. `.fb2.zip` — двойное: fb2 в
-    # архиве, как его и раздают библиотеки. Оно вдвое легче: fb2 — простой
-    # XML-файл, и картинки в нём лежат текстом, в base64.
-    ext = os.path.splitext(dest)[1].lower()
-    if ext == ".zip":
-        ext = os.path.splitext(os.path.splitext(dest)[0])[1].lower() + ext
     if ext in output.WRITERS:
         if ext != ".txt" and images:
             blocks, images = pictures.prepare(blocks, images, image_format)
@@ -633,35 +704,39 @@ def build_book(work, meta, blocks, cover, dest, log, partial=False, images=None,
                    b["text"] if b["kind"] == "image" else tr.get(b["id"], ""),
                    b["id"], b.get("links"), b.get("spans"), b.get("level"))
                   for b in blocks if not b.get("drop")]
-        # Двуязычная книга: сначала абзац оригинала, под ним перевод
-        # вспомогательным шрифтом — как в параллельных изданиях: читают
-        # оригинал, в перевод заглядывают. Заголовки, оглавление и сноски —
-        # на языке перевода; знак сноски остаётся у перевода.
+
+        bilingual = meta.get("bilingual")
+
+        def prepare_text(kind, text, bid, links):
+            supports_links = kind in ("p", "verse", "title", "subtitle")
+            original = src.get(bid, "") if bilingual and supports_links else ""
+            resolve_note_links = render_source_notes and supports_links and bool(source_notes and links)
+            # Знак пояснения ставим только в переводе, до перенумерации ссылок.
+            if kind == "p":
+                text = _anchor_explanation(text, bid, notes.get(bid), outside_link=resolve_note_links)
+            if resolve_note_links:
+                if original:
+                    original, _ = _resolve_notes(original, links, notes_map)
+                text, links = _resolve_notes(text, links, notes_map)
+            return original, text, links
+
         bi_titles = {}
-        if meta.get("bilingual"):
-            two = []
-            for it in items:
-                k, t, bid = it[0], it[1], it[2]
-                if k in ("p", "verse") and bid in src and src[bid].strip() and not b_asis(bid):
-                    two.append(("orig" if k == "p" else "origv", src[bid], bid + "_orig", it[3], None, None))
-                    two.append(("ptr" if k == "p" else "vtr", *it[1:]))
-                else:
-                    # Заголовок остаётся один, с переводом: по нему оглавление;
-                    # оригинал писатель ставит второй строкой того же элемента.
-                    if (k in ("title", "subtitle") and bid not in index_tr
-                            and bid in src and src[bid].strip() and src[bid] != t):
-                        bi_titles[bid] = src[bid]
-                    two.append(it)
-            items = two
-        # Точная привязка сносок: метка встаёт по указателю переводчика или
-        # сразу после термина, и знак сноски выходит у объясняемого слова, а
-        # не в конце абзаца. Из блоков без сноски указатели вычищаются:
-        # повторный указатель на уже объяснённый термин знака не получает.
-        items = [(k, output.anchor_note(t, bid, notes[bid].get("terms"))
-                  if k in ("p", "ptr") and isinstance(notes.get(bid), dict)
-                  else output.strip_note_marks(t) if k != "image" and isinstance(t, str)
-                  else t,
-                  bid, *rest) for k, t, bid, *rest in items]
+        prepared = []
+        for kind, text, bid, links, *rest in items:
+            original, text, links = prepare_text(kind, text, bid, links)
+            output_kind = kind
+            if original and original.strip():
+                if kind in ("p", "verse") and not b_asis(bid):
+                    original_kind, output_kind = ("orig", "ptr") if kind == "p" else ("origv", "vtr")
+                    prepared.append((original_kind, output.strip_note_marks(original),
+                                     bid + "_orig", links, None, None))
+                elif kind in ("title", "subtitle") and bid not in index_tr and original != text:
+                    # В оглавление идёт перевод, оригинал остаётся второй строкой заголовка.
+                    bi_titles[bid] = original
+            if kind not in ("p", "image") and isinstance(text, str):
+                text = output.strip_note_marks(text)
+            prepared.append((output_kind, text, bid, links, *rest))
+        items = prepared
         dhead, dbody = details_lines(work, st, blocks, to)
         if dhead:
             items += [("title", dhead, "_details", None, None, 1)]
@@ -675,6 +750,7 @@ def build_book(work, meta, blocks, cover, dest, log, partial=False, images=None,
             kw["tmp"] = work        # черновики LaTeX — в рабочую папку книги
 
         kw.update({
+            "source_notes": source_notes,
             "note_seq": note_seq, "nid": nid, "notes_map": notes_map,
             "separate_note_labels": separate,
             "bi_titles": bi_titles,

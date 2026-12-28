@@ -171,8 +171,13 @@ def _autolink(s, tag):
     """Сделать ссылками голые адреса. Внутрь готовых тегов не заходим: адрес
     в `href` уже ссылка, и обернуть его второй раз значит сломать разметку."""
     out = []
+    in_link = False
     for part in re.split(r"(<[^>]+>)", s):
-        out.append(part if part.startswith("<")
+        if part.startswith("<a "):
+            in_link = True
+        elif part == "</a>":
+            in_link = False
+        out.append(part if in_link or part.startswith("<")
                    else BARE_URL.sub(rf'<{tag}="\1">\1</a>', part))
     return "".join(out)
 
@@ -453,6 +458,62 @@ def _md_table(text, spans=None):
     return "\n".join(out)
 
 
+def _note_rows(notes, prefix, kw):
+    """Адрес, номер, текст, ID и ссылки исходного блока для авторской сноски."""
+    # build_book передаёт карту даже для книги без авторских примечаний.
+    sources = kw.get("source_notes")
+    if sources is not None:
+        seq = kw["note_seq"]
+        nid = kw["nid"]
+    else:
+        # Прямые вызовы сборщиков без данных от build_book.
+        sources = {}
+        nid = {bid: f"n{i}" for i, bid in enumerate(notes, 1)}
+        seq = [(nid[bid], i, v["text"] if isinstance(v, dict) else v,
+                isinstance(v, dict) and v.get("source_only"))
+               for i, (bid, v) in enumerate(notes.items(), 1)]
+    rows = []
+    numbers = {}
+    for anchor, num, body, no_prefix in seq:
+        if not no_prefix and not body.startswith(prefix):
+            body = prefix + body
+        bid, links = sources.get(anchor, (None, None))
+        rows.append((anchor, num, body, bid, links))
+        numbers[anchor] = num
+    return rows, {bid: (a, numbers[a]) for bid, a in nid.items()}
+
+
+def _epub_links(links, where):
+    return [where.get(u[1:], "") + u if u.startswith("#") else u for u in links or ()]
+
+
+def _html_note_mark(bid, nums, kw, epub=False):
+    if bid not in nums:
+        return ""
+    anchor, num = nums[bid]
+    path = "notes.xhtml" if epub else ""
+    back = "" if epub else f' id="r{num}"'
+    sign = _note_sign(num, kw.get("separate_note_labels"))
+    return f'<sup><a href="{path}#{anchor}"{back}>{sign}</a></sup>'
+
+
+def _note_list(rows, nums, kw, where=None):
+    for anchor, num, body, bid, links in rows:
+        is_added_note = bid is None
+        if where is not None:
+            links = _epub_links(links, where)
+        body = _inline(_md_inline(body) if is_added_note else body, HTML_INLINE, links)
+        if bid in nums:
+            mark = _html_note_mark(bid, nums, kw, where is not None)
+            body, tail = _anchored(body, bid, mark)
+            body += tail
+        label = ">"
+        if kw.get("separate_note_labels"):
+            label = f' style="list-style-type:none">{_note_sign(num, is_added_note)} '
+        back = f' <a href="#r{num}">↑</a>' if is_added_note and where is None else ""
+        yield f'<li id="{anchor}"{label}{body}{back}</li>'
+
+
 def write_md(path, meta, items, notes, images, note_prefix, st=None, cover=None,
              log=None, lang=None, **kw):
     """Markdown: книга одним файлом, картинки папкой рядом.
@@ -462,7 +523,7 @@ def write_md(path, meta, items, notes, images, note_prefix, st=None, cover=None,
     берут, — текстом, который правят руками и кладут в git.
     """
     st = st or {}
-    targets = _targets(items)
+    targets = _targets(items, kw.get("source_notes"))
     title = meta.get("title_target") or meta.get("title") or st.get("untitled", "Книга")
     author = meta.get("author_target") or meta.get("author") or ""
     where = os.path.splitext(path)[0] + ".images"
@@ -487,13 +548,13 @@ def write_md(path, meta, items, notes, images, note_prefix, st=None, cover=None,
         if author:
             o.append(f"*{_md(author)}*")
 
-    nums = {b: i for i, b in enumerate(notes, 1)}
+    rows, nums = _note_rows(notes, note_prefix, kw)
     separate = kw.get("separate_note_labels")
 
     def note_mark(bid):
-        n = nums.get(bid)
-        if n is None:
+        if bid not in nums:
             return ""
+        _, n = nums[bid]
         return f"<a href=\"#translation-note-{n}\">[+{n}]</a>" if separate else f"[^{n}]"
 
     verse = []
@@ -512,10 +573,10 @@ def write_md(path, meta, items, notes, images, note_prefix, st=None, cover=None,
         if kind == "title":
             level = min(sp[1] if len(sp) > 1 and sp[1] is not None else 1, 6)
             orig = (kw.get("bi_titles") or {}).get(bid)
-            o.append(at + "#" * level + " " + (_md(orig) + "  \n*" + _md(text) + "*" if orig else _md(text)))
+            o.append("#" * level + " " + at + (_md(orig, links) + "  \n*" + _md(text, links) + "*" if orig else _md(text, links)))
         elif kind == "subtitle":
             orig = (kw.get("bi_titles") or {}).get(bid)
-            o.append(at + "## " + (_md(orig) + "  \n*" + _md(text) + "*" if orig else _md(text)))
+            o.append("## " + at + (_md(orig, links) + "  \n*" + _md(text, links) + "*" if orig else _md(text, links)))
         elif kind == "break":
             o.append("* * *")
         elif kind == "image" and text in images:
@@ -525,14 +586,14 @@ def write_md(path, meta, items, notes, images, note_prefix, st=None, cover=None,
         elif kind == "table":
             o.append(_md_table(text, sp[0] if sp else None))
         elif kind == "verse":
-            verse.append(_md_par(_md(text)))
+            verse.append(at + _md_par(_md(text, links)))
         elif kind == "code":
             fence = "```" if "```" not in text else "~~~~"
             o.append(f"{fence}\n{text}\n{fence}")
         elif kind == "orig":
             o.append(_md_par(_md(text, links)))
         elif kind == "origv":
-            o.append("    " + _md(text, links))
+            o.append(_md_par(_md(text, links)))
         elif kind in ("ptr", "vtr"):
             mark = note_mark(bid)
             body, mark = _anchored(_md_par(_md(text, links)), bid, mark)
@@ -543,15 +604,19 @@ def write_md(path, meta, items, notes, images, note_prefix, st=None, cover=None,
             o.append(at + body + mark)
     flush()
 
-    if notes:
+    if rows:
         o.append("## " + _md(st.get("notes_title", "Примечания")))
-        for i, (bid, txt) in enumerate(notes.items(), 1):
-            body = txt["text"] if isinstance(txt, dict) else txt
-            src_only = isinstance(txt, dict) and txt.get("source_only")
-            if not src_only and not body.startswith(note_prefix):
-                body = note_prefix + body
-            mark = f'<a id="translation-note-{i}"></a>[+{i}] ' if separate else f"[^{i}]: "
-            o.append(mark + _md(_md_inline(body)))
+        for anchor, i, body, bid, links in rows:
+            if bid is not None:
+                mark = f'<a id="{anchor}"></a>[{i}] '
+            else:
+                body = _md_inline(body)
+                mark = f'<a id="translation-note-{i}"></a>[+{i}] ' if separate else f"[^{i}]: "
+            body = _md(body, links)
+            if bid in nums:
+                body, tail = _anchored(body, bid, note_mark(bid))
+                body += tail
+            o.append(mark + body)
 
     open(path, "w", encoding="utf-8").write("\n\n".join(o).strip() + "\n")
     if log and lang and kept:
@@ -602,7 +667,7 @@ EPUB_CSS = (
 def write_html(path, meta, items, notes, images, note_prefix, st=None, cover=None, **kw):
     tl = (meta or {}).get("target_lang", "")
     st = st or {}
-    targets = _targets(items)
+    targets = _targets(items, kw.get("source_notes"))
     title = meta.get("title_target") or meta.get("title") or st.get("untitled", "Книга")
     author = meta.get("author_target") or meta.get("author") or ""
     code = meta.get("target_lang", "ru")
@@ -621,13 +686,13 @@ def write_html(path, meta, items, notes, images, note_prefix, st=None, cover=Non
     o.append(f"<h1>{escape(title)}</h1>")
     if author:
         o.append(f"<p><em>{escape(author)}</em></p>")
-    nums = {b: i for i, b in enumerate(notes, 1)}
+    rows, nums = _note_rows(notes, note_prefix, kw)
     for kind, text, bid, links, *sp in items:
         if kind == "title":
             level = min(sp[1] if len(sp) > 1 and sp[1] is not None else 1, 6)
-            o.append(f"<h{level}{_at(bid, targets)}>{_htitle(text, bid, kw, tl)}</h{level}>")
+            o.append(f"<h{level}{_at(bid, targets)}>{_htitle(text, bid, kw, tl, links)}</h{level}>")
         elif kind == "subtitle":
-            o.append(f"<h2{_at(bid, targets)}>{_htitle(text, bid, kw, tl)}</h2>")
+            o.append(f"<h2{_at(bid, targets)}>{_htitle(text, bid, kw, tl, links)}</h2>")
         elif kind == "gap":
             o.append('<p class="gap"></p>')
         elif kind == "break":
@@ -648,27 +713,16 @@ def write_html(path, meta, items, notes, images, note_prefix, st=None, cover=Non
         elif kind == "origv":
             o.append(f'<p class="v"{_at(bid, targets)}>{_inline(text, HTML_INLINE, links)}</p>')
         elif kind in ("ptr", "vtr"):
-            mark = (f'<sup><a href="#n{nums[bid]}" id="r{nums[bid]}">{_note_sign(nums[bid], kw.get("separate_note_labels"))}</a></sup>'
-                    if bid in nums else "")
+            mark = _html_note_mark(bid, nums, kw)
             body, mark = _anchored(_inline(text, HTML_INLINE, links), bid, mark)
             o.append(f'<p class="{"tr" if kind == "ptr" else "v tr"}{_trstyle(meta)}"{_at(bid, targets)}{_lang(tl)}>{body}{mark}</p>')
         elif kind == "p":
-            mark = (f'<sup><a href="#n{nums[bid]}" id="r{nums[bid]}">{_note_sign(nums[bid], kw.get("separate_note_labels"))}</a></sup>'
-                    if bid in nums else "")
+            mark = _html_note_mark(bid, nums, kw)
             body, mark = _anchored(_inline(text, HTML_INLINE, links), bid, mark)
             o.append(f"<p{_at(bid, targets)}>{body}{mark}</p>")
-    if notes:
+    if rows:
         o.append('<div class="notes"><h2>' + escape(st.get("notes_title", "Примечания")) + '</h2><ol>')
-        for i, (bid, txt) in enumerate(notes.items(), 1):
-            body = txt["text"] if isinstance(txt, dict) else txt
-            src_only = isinstance(txt, dict) and txt.get("source_only")
-            if not src_only and not body.startswith(note_prefix):
-                body = note_prefix + body
-            # Сноска несёт разметку — курсив названий ставит и переводчик, и
-            # модель звёздочками. `escape` отдавал читателю буквальное «<i>».
-            body = _inline(_md_inline(body), HTML_INLINE)
-            label = f' style="list-style-type:none">[+{i}] ' if kw.get("separate_note_labels") else ">"
-            o.append(f'<li id="n{i}"{label}{body} <a href="#r{i}">↑</a></li>')
+        o.extend(_note_list(rows, nums, kw))
         o.append("</ol></div>")
     o.append("</body></html>")
     open(path, "w", encoding="utf-8").write("\n".join(o))
@@ -704,34 +758,37 @@ def _lang(code):
     return f' lang="{code}" xml:lang="{code}"' if code else ""
 
 
-def _htitle(text, bid, kw, tl):
+def _htitle(text, bid, kw, tl, links):
     """Заголовок; в двуязычной книге — оригинал и под ним перевод второй
     строкой того же элемента: глава одна, в оглавлении только перевод."""
     orig = (kw.get("bi_titles") or {}).get(bid)
     if not orig:
-        return _inline(text, HTML_INLINE)
-    return f'{_inline(orig, HTML_INLINE)}<br/><span class="tr"{_lang(tl)}>{_inline(text, HTML_INLINE)}</span>'
+        return _inline(text, HTML_INLINE, links)
+    return f'{_inline(orig, HTML_INLINE, links)}<br/><span class="tr"{_lang(tl)}>{_inline(text, HTML_INLINE, links)}</span>'
 
 
 def _at(bid, targets):
     return f' id="{bid}"' if bid in targets else ""
 
 
-def _targets(items):
+def _targets(items, source_notes=None):
     """Блоки, на которые ссылаются изнутри книги: им нужен `id`."""
-    return {u[1:] for x in items for u in (x[3] or ()) if u.startswith("#")}
+    targets = {u[1:] for x in items for u in (x[3] or ()) if u.startswith("#")}
+    targets.update(u[1:] for _, links in (source_notes or {}).values()
+                   for u in links if u.startswith("#"))
+    return targets
 
 
 def write_epub(path, meta, items, notes, images, note_prefix, st=None, cover=None, **kw):
     tl = (meta or {}).get("target_lang", "")
     items = _render_math_to_images(items, images)
     st = st or {}
-    targets = _targets(items)
+    targets = _targets(items, kw.get("source_notes"))
     code = meta.get("target_lang", "ru")
     title = meta.get("title_target") or meta.get("title") or st.get("untitled", "Книга")
     author = meta.get("author_target") or meta.get("author") or ""
     uid = meta.get("uid") or "booktrans-" + re.sub(r"\W+", "-", title.lower())[:40]
-    nums = {b: i for i, b in enumerate(notes, 1)}
+    rows, nums = _note_rows(notes, note_prefix, kw)
 
     # режем на файлы по заголовкам: читалки грузят книгу по частям
     parts, cur, titles = [], [], []
@@ -764,17 +821,17 @@ def write_epub(path, meta, items, notes, images, note_prefix, st=None, cover=Non
     # цели в другом не доведёт: адрес обязан нести имя файла.
     where = {x[2]: f"ch{i:03d}.xhtml" for i, part in enumerate(parts, 1)
              for x in part}
+    where.update({a: "notes.xhtml" for a in kw.get("source_notes", {})})
     files = {}
     for i, part in enumerate(parts, 1):
         o = []
         for kind, text, bid, links, *sp in part:
-            links = [where.get(u[1:], "") + u if u.startswith("#") else u
-                     for u in (links or [])] or None
+            links = _epub_links(links, where)
             if kind == "title":
                 level = min(sp[1] if len(sp) > 1 and sp[1] is not None else 1, 6)
-                o.append(f"<h{level}{_at(bid, targets)}>{_htitle(text, bid, kw, tl)}</h{level}>")
+                o.append(f"<h{level}{_at(bid, targets)}>{_htitle(text, bid, kw, tl, links)}</h{level}>")
             elif kind == "subtitle":
-                o.append(f"<h2{_at(bid, targets)}>{_htitle(text, bid, kw, tl)}</h2>")
+                o.append(f"<h2{_at(bid, targets)}>{_htitle(text, bid, kw, tl, links)}</h2>")
             elif kind == "gap":
                 o.append('<p class="gap"></p>')
             elif kind == "break":
@@ -792,27 +849,18 @@ def write_epub(path, meta, items, notes, images, note_prefix, st=None, cover=Non
             elif kind == "origv":
                 o.append(f'<p class="v"{_at(bid, targets)}>{_inline(text, HTML_INLINE, links)}</p>')
             elif kind in ("ptr", "vtr"):
-                mark = (f'<sup><a href="notes.xhtml#n{nums[bid]}">{_note_sign(nums[bid], kw.get("separate_note_labels"))}</a></sup>'
-                        if bid in nums else "")
+                mark = _html_note_mark(bid, nums, kw, epub=True)
                 body, mark = _anchored(_inline(text, HTML_INLINE, links), bid, mark)
                 o.append(f'<p class="{"tr" if kind == "ptr" else "v tr"}{_trstyle(meta)}"{_at(bid, targets)}{_lang(tl)}>{body}{mark}</p>')
             elif kind == "p":
-                mark = (f'<sup><a href="notes.xhtml#n{nums[bid]}">{_note_sign(nums[bid], kw.get("separate_note_labels"))}</a></sup>'
-                        if bid in nums else "")
+                mark = _html_note_mark(bid, nums, kw, epub=True)
                 body, mark = _anchored(_inline(text, HTML_INLINE, links), bid, mark)
                 o.append(f"<p{_at(bid, targets)}>{body}{mark}</p>")
         files[f"ch{i:03d}.xhtml"] = xhtml("".join(o), titles[i - 1])
 
-    if notes:
+    if rows:
         o = ["<h1>" + escape(st.get("notes_title", "Примечания")) + "</h1><ol>"]
-        for i, (bid, txt) in enumerate(notes.items(), 1):
-            body = txt["text"] if isinstance(txt, dict) else txt
-            src_only = isinstance(txt, dict) and txt.get("source_only")
-            if not src_only and not body.startswith(note_prefix):
-                body = note_prefix + body
-            body = _inline(_md_inline(body), HTML_INLINE)
-            label = f' style="list-style-type:none">[+{i}] ' if kw.get("separate_note_labels") else ">"
-            o.append(f'<li id="n{i}"{label}{body}</li>')
+        o.extend(_note_list(rows, nums, kw, where))
         # Хвост от html-сборщика: там список обёрнут в <div class="notes">, а
         # здесь обёртки нет, и закрытие оставалось сиротой. Читалки прощали,
         # разбор xml — нет; проверка не видела, потому что собирала книгу без
@@ -827,7 +875,7 @@ def write_epub(path, meta, items, notes, images, note_prefix, st=None, cover=Non
            f'<nav epub:type="toc"><h1>{escape(st.get("toc_title", "Оглавление"))}</h1><ol>']
     for i, t in enumerate(titles, 1):
         nav.append(f'<li><a href="ch{i:03d}.xhtml">{escape(t)}</a></li>')
-    if notes:
+    if rows:
         nav.append(f'<li><a href="notes.xhtml">{escape(st.get("notes_title", "Примечания"))}</a></li>')
     nav.append("</ol></nav></body></html>")
 
@@ -843,7 +891,7 @@ def write_epub(path, meta, items, notes, images, note_prefix, st=None, cover=Non
         ncx.append(f'<navPoint id="np{_np}" playOrder="{_np}">'
                    f'<navLabel><text>{escape(t)}</text></navLabel>'
                    f'<content src="ch{i:03d}.xhtml"/></navPoint>')
-    if notes:
+    if rows:
         _np += 1
         ncx.append(f'<navPoint id="np{_np}" playOrder="{_np}">'
                    f'<navLabel><text>{escape(st.get("notes_title", "Примечания"))}</text></navLabel>'
@@ -880,7 +928,7 @@ def write_epub(path, meta, items, notes, images, note_prefix, st=None, cover=Non
         man.append(f'<item id="ch{i}" href="ch{i:03d}.xhtml" '
                    'media-type="application/xhtml+xml"/>')
         spine.append(f'<itemref idref="ch{i}"/>')
-    if notes:
+    if rows:
         man.append('<item id="notes" href="notes.xhtml" media-type="application/xhtml+xml"/>')
         spine.append('<itemref idref="notes"/>')
     for j, name in enumerate(images):
@@ -1743,7 +1791,7 @@ def write_fb2(dest, meta, items, notes, images, note_prefix, st=None, cover=None
     span_attr = kw['span_attr']
     code = meta.get("target_lang", "ru")
 
-    targets = _targets(items) | set(nid) | set(notes_map or {})
+    targets = _targets(items, kw.get("source_notes")) | set(nid) | set(notes_map or {})
 
     def aid(b):
         return _at(b["id"], targets)
@@ -1988,8 +2036,9 @@ def write_fb2(dest, meta, items, notes, images, note_prefix, st=None, cover=None
             if not from_source and not body.startswith(pref):
                 body = pref + body
             label = _note_sign(num, True) if kw.get("separate_note_labels") and anchor in nid.values() else str(num)
+            _, links = kw.get("source_notes", {}).get(anchor, (None, None))
             w(f'<section id="{anchor}"><title><p>{label}</p></title>'
-              f'<p>{_inline(_md_inline(body), FB2_INLINE)}</p></section>')
+              f'<p>{_inline(_md_inline(body), FB2_INLINE, links)}</p></section>')
         w("</body>")
 
     def binary(name, raw, mime):
