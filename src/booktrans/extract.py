@@ -341,20 +341,22 @@ def _is_container(el):
     """
     if re.sub(r"\{.*?\}", "", el.tag) not in ("div", "li") or not len(el):
         return False
-    hidden_menus = set()
+    hidden = set()
     for ch in el.iter():
-        if ch is el:
+        if ch is not el and re.sub(r"\{.*?\}", "", ch.tag) == "template":
+            hidden.update(id(n) for n in ch.iter()
+                          if re.sub(r"\{.*?\}", "", n.tag) == "menu")
+    for ch in el.iter():
+        if ch is el or id(ch) in hidden:
             continue
         tag = re.sub(r"\{.*?\}", "", ch.tag)
         # Пустое menu и списки внутри template не разделяют текст обёртки.
-        if tag == "template":
-            hidden_menus.update(node for node in ch.iter() if node.tag in ("menu", XH + "menu"))
-        if (ch.tag in ("menu", XH + "menu") and ch not in hidden_menus
-                and any(item.tag in ("li", XH + "li") for item in ch)):
+        if tag == "menu" and any(re.sub(r"\{.*?\}", "", n.tag) == "li" for n in ch):
             return True
         if tag in (
             "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "table", "ul", "ol",
-            "blockquote", "section", "article", "aside", "nav", "figure", "header", "footer", "hr", "pre"
+            "blockquote", "section", "article", "aside", "nav", "figure", "header",
+            "footer", "hr", "pre",
         ):
             return True
     return False
@@ -1024,11 +1026,11 @@ def _doc_blocks(root, styles, get_image, stats, index_roles=None):
     return keep, {a: moved[i] for a, i in anchors.items() if i in moved}
 
 
-def _drop_inline(node):
+def _drop_hidden(node):
     """Убрать служебные поддеревья, оставив текст после них на месте."""
     prev = None
     for ch in list(node):
-        if ch.tag.removeprefix(XH) in DROP:
+        if re.sub(r"\{.*?\}", "", ch.tag) in DROP:
             if ch.tail:
                 if prev is None:
                     node.text = (node.text or "") + ch.tail
@@ -1037,7 +1039,7 @@ def _drop_inline(node):
             node.remove(ch)
         else:
             if len(ch) and not _foreign_content(ch):
-                _drop_inline(ch)
+                _drop_hidden(ch)
             prev = ch
 
 
@@ -1137,9 +1139,7 @@ def _epub(path, styles=None, encoding=None, ask=None):
         n = 0
         # До разбора указателей и якорей: внутри template могут быть
         # целые абзацы и ссылки, которые иначе попадут в книгу отдельно.
-        paragraphs = [el for el in root.iter() if el.tag in ("p", XH + "p")]
-        for para in paragraphs:
-            _drop_inline(para)
+        _drop_hidden(root)
         roles = indexing.doc_roles(root)
         got, anchors = _doc_blocks(root, styles, get_image, stats, roles)
         at = {}

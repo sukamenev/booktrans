@@ -241,6 +241,7 @@ class FlowCheck(unittest.TestCase):
             ('<p>A<em>C</em><style>X</style> B</p>', '<p>A<em>C</em> B</p>'),
             ('<p>A<em>B</em>C<script>X</script>D<style>Y</style>E</p>',
              '<p>A<em>B</em>CDE</p>'),
+            ('<div>A<script>X</script>B</div>', '<div>AB</div>'),
             ('<p>A<template><p><a href="https://example.org/x">X</a></p></template>'
              'B<a href="https://example.org/y">Y</a></p><p>End</p>',
              '<p>AB<a href="https://example.org/y">Y</a></p><p>End</p>'),
