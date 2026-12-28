@@ -196,6 +196,46 @@ def main():
     ok("agy: конверт ERROR без ответа и без слов — сбой, не ответ",
        got in ("AgentError", "Hushed"), got)
 
+    # Новые версии Claude Code с verbose печатают массив событий, а не один
+    # объект: ответ и счёт токенов лежат в завершающем событии result.
+    result_event = json.loads(ANSWERS["claude"])
+    claude_events = json.dumps([
+        {"type": "system", "subtype": "init"},
+        {"type": "assistant", "message": {"content": []}},
+        {**result_event, "type": "result"},
+    ])
+    spy = Ran(claude_events)
+    spied("claude", spy)
+    try:
+        got, meta = A.make_agent("claude", model="проба-модель", timeout=60).run("", "запрос")
+    finally:
+        restore()
+    ok("claude: массив событий — ответ из result",
+       got == "готово" and meta.get("tokens") == TOKENS, (got, meta))
+    A.Agent._default_cache.pop("claude", None)
+    spy = Ran(claude_events)
+    spied("claude", spy)
+    try:
+        model = A.make_agent("claude").model
+    finally:
+        restore()
+        A.Agent._default_cache.pop("claude", None)
+    ok("claude: массив событий — модель из modelUsage", model == "проба-модель", model)
+    spy = Ran(json.dumps([{"type": "result", "is_error": True,
+                           "result": "You've hit your limit · resets 3am (Europe/Moscow)"}]))
+    spied("claude", spy)
+    A.LIMITS.forget()
+    try:
+        a = A.make_agent("claude", model="проба-модель", timeout=60)
+        try:
+            a.run("", "запрос")
+            got = "приняли"
+        except A.RateLimited:
+            got = "RateLimited"
+    finally:
+        restore()
+    ok("claude: ошибка в result-событии — RateLimited", got == "RateLimited", got)
+
     # Наш срок в 1234 секунды должен дойти до agy: свой у него короче, и
     # обрыв по нему приходит как отказ модели, а не как исчерпанное время.
     spy = Ran(ANSWERS["agy"])
