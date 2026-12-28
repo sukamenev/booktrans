@@ -236,6 +236,67 @@ def main():
         restore()
     ok("claude: ошибка в result-событии — RateLimited", got == "RateLimited", got)
 
+    # OpenCode CLI отвечает потоком JSON-событий: текст собирается из
+    # text-событий, а счёт и причину завершения даёт step_finish.
+    opencode_stream = "\n".join(json.dumps(ev) for ev in [
+        {"type": "text", "part": {"text": "го"}},
+        {"type": "text", "part": {"text": "тово"}},
+        {"type": "step_finish", "part": {
+            "reason": "stop", "cost": 0.25,
+            "tokens": {"input": 1000, "output": 300, "reasoning": 50,
+                       "cache": {"read": 200}}}},
+    ])
+    spy = Ran(opencode_stream)
+    spied("opencode", spy)
+    try:
+        got, meta = A.make_agent("opencode", model="provider/model", timeout=1234,
+                                 effort="low").run("система", "запрос")
+    finally:
+        restore()
+    cmd = spy.cmd or []
+    ok("opencode: архивная сессия своим агентом без инструментов",
+       "--standalone" in cmd and "--archived" in cmd
+       and "--agent" in cmd and cmd[cmd.index("--agent") + 1] == "booktrans-text"
+       and "--format" in cmd and cmd[cmd.index("--format") + 1] == "json", cmd)
+    ok("opencode: модель с усилием через вариант",
+       "--model" in cmd and cmd[cmd.index("--model") + 1] == "provider/model#low", cmd)
+    ok("opencode: текст из событий и счёт токенов",
+       got == "готово" and meta.get("tokens") == {"in": 1200, "cached": 200,
+                                                   "out": 300, "reasoning": 50},
+       (got, meta))
+    ok("opencode: цена из step_finish", meta.get("cost_usd") == 0.25, meta)
+    spy = Ran(opencode_stream)
+    spied("opencode", spy)
+    try:
+        A.make_agent("opencode", model="provider/model", timeout=60).run(
+            "система", "запрос", image=__file__)
+    finally:
+        restore()
+    ok("opencode: картинка через --file",
+       "--file" in (spy.cmd or []) and spy.cmd[spy.cmd.index("--file") + 1] == os.path.abspath(__file__),
+       spy.cmd)
+    spy = Ran(json.dumps({"type": "error", "error": {"data": {"message": "sensitive words"}}}))
+    spied("opencode", spy)
+    try:
+        A.make_agent("opencode", model="provider/model", timeout=60).run("", "запрос")
+        err = None
+    except A.AgentError as e:
+        err = str(e)
+    finally:
+        restore()
+    ok("opencode: событие error — ошибка агента", err and "sensitive words" in err, err)
+    spy = Ran(opencode_stream)
+    spied("opencode", spy)
+    try:
+        A.make_agent("opencode", model="provider/model#high", timeout=60,
+                     effort="low").run("", "запрос")
+        conflict = None
+    except A.Fatal as e:
+        conflict = str(e)
+    finally:
+        restore()
+    ok("opencode: усилие дважды — Fatal", conflict and "OpenCode" in conflict, conflict)
+
     # Наш срок в 1234 секунды должен дойти до agy: свой у него короче, и
     # обрыв по нему приходит как отказ модели, а не как исчерпанное время.
     spy = Ran(ANSWERS["agy"])
