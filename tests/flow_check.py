@@ -171,6 +171,28 @@ class FlowCheck(unittest.TestCase):
         with self.assertRaises(E.BadBook):
             self.read_synthetic('epub', 'Contents<p>Entry</p>')
 
+    def test_filters_inside_paragraph(self):
+        cases = [
+            ('<p>A<script>X</script>B</p>', '<p>AB</p>'),
+            ('<p>A<style>X</style>B</p>', '<p>AB</p>'),
+            ('<p>A<template>X</template>B</p>', '<p>AB</p>'),
+            ('<p>A<em>C<script>X</script><style>Y</style>D<template>Z</template>E</em>B</p>',
+             '<p>A<em>CDE</em>B</p>'),
+            ('<p>A<em>C</em><style>X</style> B</p>', '<p>A<em>C</em> B</p>'),
+            ('<p>A<em>B</em>C<script>X</script>D<style>Y</style>E</p>',
+             '<p>A<em>B</em>CDE</p>'),
+            ('<p>A<template><p><a href="https://example.org/x">X</a></p></template>'
+             'B<a href="https://example.org/y">Y</a></p><p>End</p>',
+             '<p>AB<a href="https://example.org/y">Y</a></p><p>End</p>'),
+            ('<p><a href="#hidden">Go</a></p><p>A<template><a id="hidden">X</a></template>B</p><p>End</p>',
+             '<p><a href="#hidden">Go</a></p><p>AB</p><p>End</p>'),
+        ]
+        for ext in ('epub', 'html'):
+            for body, clean in cases:
+                with self.subTest(ext=ext, body=body):
+                    self.assertEqual(self.read_synthetic(ext, body),
+                                     self.read_synthetic(ext, clean))
+
     def test_import_link_binding(self):
         body = ('A<a href="https://example.org/q?k=v"><em>B</em></a>'
                 '<p id="target">C</p>D<a href="#target"><strong>E</strong></a>'

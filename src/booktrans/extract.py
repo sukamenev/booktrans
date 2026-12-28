@@ -1016,6 +1016,23 @@ def _doc_blocks(root, styles, get_image, stats, index_roles=None):
     return keep, {a: moved[i] for a, i in anchors.items() if i in moved}
 
 
+def _drop_inline(node):
+    """Убрать служебные поддеревья, оставив текст после них на месте."""
+    prev = None
+    for ch in list(node):
+        if ch.tag.removeprefix(XH) in DROP:
+            if ch.tail:
+                if prev is None:
+                    node.text = (node.text or "") + ch.tail
+                else:
+                    prev.tail = (prev.tail or "") + ch.tail
+            node.remove(ch)
+        else:
+            if len(ch) and not _foreign_content(ch):
+                _drop_inline(ch)
+            prev = ch
+
+
 def _epub(path, styles=None, encoding=None, ask=None):
     from . import indexing
     zf = zipfile.ZipFile(path)
@@ -1110,6 +1127,11 @@ def _epub(path, styles=None, encoding=None, ask=None):
 
         sec += 1
         n = 0
+        # До разбора указателей и якорей: внутри template могут быть
+        # целые абзацы и ссылки, которые иначе попадут в книгу отдельно.
+        paragraphs = [el for el in root.iter() if el.tag in ("p", XH + "p")]
+        for para in paragraphs:
+            _drop_inline(para)
         roles = indexing.doc_roles(root)
         got, anchors = _doc_blocks(root, styles, get_image, stats, roles)
         at = {}
