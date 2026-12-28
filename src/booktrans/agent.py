@@ -149,6 +149,22 @@ def reset_after(msg):
     return left if left > 0 else left + 86400
 
 
+def _claude_result(env):
+    """Нормализовать ответ Claude Code к завершающему событию result.
+
+    Старые версии CLI печатали один JSON-объект. Новые версии с
+    `--output-format json` печатают массив событий: init, assistant и
+    завершающее result. Промежуточные события не являются ответом модели.
+    """
+    if isinstance(env, dict):
+        return env
+    if isinstance(env, list):
+        for event in reversed(env):
+            if isinstance(event, dict) and event.get("type") == "result":
+                return event
+    raise AgentError("Claude Code не вернул завершающее событие result")
+
+
 def said(r):
     """Что агент сказал, а не в чём он это принёс.
 
@@ -159,7 +175,7 @@ def said(r):
     """
     out = (r.stdout or "").strip()
     try:
-        env = json.loads(out)
+        env = _claude_result(json.loads(out))
         msg = env.get("result") or env.get("error") or env.get("message") or ""
         if isinstance(msg, dict):
             msg = msg.get("message") or json.dumps(msg, ensure_ascii=False)
@@ -490,7 +506,7 @@ class ClaudeAgent(Agent):
         if "claude" not in Agent._default_cache:
             try:
                 r = subprocess.run(["claude", "-p", "hi", "--output-format", "json", "--no-session-persistence"], capture_output=True, text=True, encoding="utf-8", timeout=15)
-                env = json.loads(r.stdout)
+                env = _claude_result(json.loads(r.stdout))
                 usage = env.get("modelUsage") or {}
                 main = {k: v for k, v in usage.items() if not k.startswith("claude-haiku")}
                 Agent._default_cache["claude"] = list(main)[0] if main else ""
@@ -562,7 +578,7 @@ class ClaudeAgent(Agent):
                 raise Fatal(msg[:300])
             raise AgentError(f"claude вернул {r.returncode}: {msg[:400]}")
         try:
-            env = json.loads(r.stdout)
+            env = _claude_result(json.loads(r.stdout))
         except json.JSONDecodeError:
             if limited(r.stdout):
                 raise RateLimited(r.stdout[:300])
