@@ -736,10 +736,10 @@ class _FlowRun:
             self.nodes.append(node)
 
     def finish(self):
-        yield self.root, "run"
+        yield self.root, "run", self.source
         # Пустые ссылки в конце участка отмечают начало следующего блока.
         for anchor in self.trailing:
-            yield anchor, "anchor"
+            yield anchor, "anchor", self.source
 
     def split(self):
         # Обёртка, начинающаяся с блока, относится к нему, даже если перед
@@ -751,7 +751,7 @@ class _FlowRun:
             del self.nodes[self.filled][-1]
         yield from self.finish()
         if pending is not None:
-            yield pending, "run"
+            yield pending, "run", self.source
         self.reset()
 
     def enter(self, original):
@@ -789,16 +789,40 @@ class _FlowRun:
                 node.text = (node.text or "") + value
 
 
+def _verse_types(root):
+    """В отдельном HTML корень документа вложен в обёртку HTMLParser."""
+    html = root.find("html")
+    if html is None:
+        html = root
+    decl = html.get(EPUB_OPS + "prefix") or html.get("epub:prefix", "")
+    prefixes = {"z3998"}
+    for name, uri in re.findall(r"(\S+):\s+(\S+)", decl):
+        if re.fullmatch(r"https?://www\.daisy\.org/z3998/2012/vocab/structure/?", uri):
+            prefixes.add(name)
+        else:
+            prefixes.discard(name)
+    return {p + ":" + t for p in prefixes for t in ("poem", "verse", "song", "hymn", "lyrics")}
+
+
+def _only_cite(el):
+    while len(el) == 1 and not (el.text or "").strip() and not (el[0].tail or "").strip():
+        el = el[0]
+        if el.tag in ("cite", XH + "cite"):
+            return True
+    return False
+
+
 def _flow_elements(root, index_roles):
     """Блоки, контейнеры и их собственные текстовые участки одним обходом.
 
+    Третий элемент — исходный узел для определения контекста участка.
     Готовые p, div/li, сноски, таблицы, листинги и указатели оставляют прежнюю
     обработку потомков. Инлайновая обёртка разрезается только у границы блока;
     её id/name относятся к началу содержимого.
     """
     def visit(el, owner=None, legacy=False):
         if legacy:
-            yield el, "element"
+            yield el, "element", el
             for ch in el:
                 yield from visit(ch, None, True)
             return
@@ -822,11 +846,11 @@ def _flow_elements(root, index_roles):
                 or tag in ("table", "pre") or _foreign_content(el)
                 or (tag in ("div", "li") and not _is_container(el))
                 or tag in ("p", "h1", "h2", "h3", "h4", "h5", "h6")):
-            yield el, "element"
+            yield el, "element", el
             for ch in el:
                 yield from visit(ch, None, True)
         elif tag in FLOW:
-            yield el, "container"
+            yield el, "container", el
             run = _FlowRun(el)
             if el.text:
                 run.text(el.text)
@@ -836,7 +860,7 @@ def _flow_elements(root, index_roles):
                     run.text(ch.tail)
             yield from run.finish()
         else:
-            yield el, "element"
+            yield el, "element", el
             for ch in el:
                 yield from visit(ch)
     yield from visit(root)
@@ -867,14 +891,30 @@ def _doc_blocks(root, styles, get_image, stats, index_roles=None):
     anchors = {}                 # якорь -> какой по счёту блок его несёт
     following = {}
     prev_anchor = ""
+    types = _verse_types(root)
+    excluded = NOTE_TYPES | {"footnotes", "endnotes", "rearnotes"}
+    # В обходе от родителя к детям False запрещает стихи в служебном поддереве,
+    # отсутствие записи позволяет открыть новый стихотворный контекст.
+    poems = {}
     for el in root.iter():
+        tag = re.sub(r"\{.*?\}", "", el.tag)
+        tokens = el.get(EPUB_OPS + "type", "").split()
+        if (tag in ("header", "footer", "aside", "nav", "figcaption")
+                or _foreign_content(el) or not excluded.isdisjoint(tokens)
+                or "doc-endnotes" in el.get("role", "").split()):
+            poems[el] = False
+        elif el not in poems and not types.isdisjoint(tokens):
+            poems[el] = True
+        if el in poems:
+            for child in el:
+                poems[child] = poems[el]
         # Таблицу берём целиком, как и сноску: иначе её абзацы выйдут ещё и
         # порознь, вне таблицы.
-        if _epub_type(el) in NOTE_TYPES or re.sub(r"\{.*?\}", "", el.tag) == "table":
+        if _epub_type(el) in NOTE_TYPES or tag == "table":
             for ch in el.iter():
                 if ch is not el:
                     inside_note.add(id(ch))
-    for el, mode in _flow_elements(root, index_roles):
+    for el, mode, source in _flow_elements(root, index_roles):
         if mode == "anchor":
             for key in (el.get("id"), el.get("name")):
                 if key:
@@ -989,9 +1029,7 @@ def _doc_blocks(root, styles, get_image, stats, index_roles=None):
             continue
         if mapped in ("title", "subtitle", "p", "verse"):
             kind = mapped
-            got.append((kind, text, links, ""))
-            continue
-        if tag in ("h1", "h2"):
+        elif tag in ("h1", "h2"):
             kind = "title"
         elif tag in ("h3", "h4", "h5", "h6"):
             # h5 и h6 сюда не заглядывали вовсе, и в книге пропадали все
@@ -1006,6 +1044,8 @@ def _doc_blocks(root, styles, get_image, stats, index_roles=None):
             kind = "title"
         else:
             kind = "p"
+        if kind == "p" and poems.get(source) and not _only_cite(el):
+            kind = "verse"
         got.append((kind, text, links, ""))
     keep, moved = [], {}
     for i, (k, t, l, nid_, *sp) in enumerate(got):

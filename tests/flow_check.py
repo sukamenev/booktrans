@@ -20,13 +20,14 @@ PIXEL = base64.b64decode(
     'hQGAhKmMIQAAAABJRU5ErkJggg==')
 
 
-def xhtml(body):
+def xhtml(body, prefix=''):
+    attr = f' epub:prefix="{prefix}"' if prefix else ''
     return ('<html xmlns="http://www.w3.org/1999/xhtml" '
-            'xmlns:epub="http://www.idpf.org/2007/ops" lang="en">'
+            f'xmlns:epub="http://www.idpf.org/2007/ops" lang="en"{attr}>'
             '<head><title>Test</title></head><body>' + body + '</body></html>')
 
 
-def epub(path, body, cover_body=None, picture=False):
+def epub(path, body, cover_body=None, picture=False, prefix=''):
     """Минимальная EPUB 3: обязательные метаданные — только заглушки."""
     with zipfile.ZipFile(path, 'w') as z:
         z.writestr('mimetype', 'application/epub+zip')
@@ -50,7 +51,7 @@ def epub(path, body, cover_body=None, picture=False):
                     + '</manifest><spine>'
                     + ('<itemref idref="cover-page"/>' if cover_body is not None else '')
                     + '<itemref idref="ch"/></spine></package>')
-        z.writestr('ch.xhtml', xhtml(body))
+        z.writestr('ch.xhtml', xhtml(body, prefix))
         z.writestr('nav.xhtml', xhtml('<nav epub:type="toc"><ol><li>'
                                      '<a href="ch.xhtml">Test</a></li></ol></nav>'))
         if cover_body is not None:
@@ -65,15 +66,15 @@ def doc(body, styles=None):
 
 
 class FlowCheck(unittest.TestCase):
-    def read_synthetic(self, ext, body, styles=None, picture=False):
+    def read_synthetic(self, ext, body, styles=None, picture=False, prefix=''):
         options = {'ignore_cleanup_errors': True} if sys.version_info >= (3, 10) else {}
         with tempfile.TemporaryDirectory(**options) as directory:
             path = Path(directory) / ('test.' + ext)
             if ext == 'epub':
-                epub(path, body, picture=picture)
+                epub(path, body, picture=picture, prefix=prefix)
             else:
                 # Байтами: текстовый режим на Windows превратил бы \n в \r\n.
-                path.write_bytes(xhtml(body).encode('utf-8'))
+                path.write_bytes(xhtml(body, prefix).encode('utf-8'))
                 if picture:
                     (path.parent / 'pic.png').write_bytes(PIXEL)
             return E.read_book(str(path), styles=styles)[1]
@@ -405,6 +406,38 @@ class FlowCheck(unittest.TestCase):
                         self.assertEqual(block.get('links', []), links)
                     if 'id="k"' in markup:
                         self.assertEqual(blocks[2].get('anchors'), ['k'])
+
+    def test_verse_context(self):
+        body = ('<p>Intro</p><blockquote epub:type="epigraph z3998:poem">'
+                'First<br/>Second<p><a href="#end">Third</a></p>Last'
+                '</blockquote><p id="end">End</p>')
+        for ext in ('epub', 'html'):
+            for styles in (None, {'p|': 'p'}):
+                with self.subTest(ext=ext, styles=styles):
+                    blocks = self.read_synthetic(ext, body, styles)
+                    self.assertEqual([(b['kind'], b['text']) for b in blocks], [
+                        ('p', 'Intro'), ('verse', 'First<br>Second'), ('verse', '<a1>Third</a1>'),
+                        ('verse', 'Last'), ('p', 'End')])
+                    self.assertEqual(blocks[2]['links'], ['#s01.b0005'])
+                    self.assertEqual(blocks[-1]['id'], 's01.b0005')
+
+    def test_verse_context_prefix(self):
+        prefix = 'lit: https://www.daisy.org/z3998/2012/vocab/structure/ z3998: https://example.org/'
+        body = ('<p class="v">A<br/>B</p><p epub:type="z3998:poem">C</p>'
+                '<p epub:type="lit:poems">D</p><p epub:type="lit:lyrics">E</p>'
+                '<p epub:type="lit:song">F</p><p epub:type="lit:hymn">G</p>')
+        for ext in ('epub', 'html'):
+            with self.subTest(ext=ext):
+                blocks = self.read_synthetic(ext, body, prefix=prefix)
+                self.assertEqual([b['kind'] for b in blocks], ['p'] * 3 + ['verse'] * 3)
+
+    def test_verse_context_roles(self):
+        body = ('<section epub:type="z3998:verse"><header><p>Head</p></header>'
+                '<p class="part">Part</p><p class="omit">Skip</p>'
+                '<p>Read <cite>Source</cite></p><p><i><cite>Book</cite></i></p>'
+                '<section role="doc-endnotes"><ol><li>Annotation</li></ol></section></section>')
+        blocks, _ = doc(body, {'p|part': 'subtitle', 'p|omit': 'skip'})
+        self.assertEqual([b[0] for b in blocks], ['p', 'subtitle', 'verse', 'p', 'p'])
 
     def test_verse_page(self):
         body = ('<p><a href="#end">Contents</a><br/>Next</p>'
