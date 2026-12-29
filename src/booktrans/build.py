@@ -10,7 +10,7 @@ from xml.sax.saxutils import escape
 from . import lang, output, pictures
 from .pipeline import _blockmap as pipe_blockmap
 from .pipeline import (all_notes, all_translations, chunk_files, fingerprint,
-                       has_notes, lpath)
+                       has_notes, lpath, note_items)
 from .pipeline import mkparent, strip
 from .tune import CAPTION
 
@@ -222,6 +222,10 @@ def _pass_line(work, sub, key, chapter, st, label, to=""):
     return label.format(models="; ".join(parts))
 
 
+def _note_order(blocks):
+    return {b["id"]: i for i, b in enumerate(blocks) if not b.get("drop")}
+
+
 def details_lines(work, st, blocks, to=""):
     """Раздел «Детали перевода» в конце книги.
 
@@ -257,7 +261,7 @@ def details_lines(work, st, blocks, to=""):
     # Цитаты по чужим переводам — списком, чтобы взявшийся сверять видел
     # объём работы, а не искал сноски по всей книге. У самой цитаты стоит
     # своя оговорка; здесь она не повторяется.
-    src = _by_work(_source_items(work, to))
+    src = _by_work(_source_items(work, to, _note_order(blocks)))
     if src:
         body.append(st.get("details_sources", DETAILS_SOURCES))
         for work_name, group in src:
@@ -596,9 +600,7 @@ def build_book(work, meta, blocks, cover, dest, log, partial=False, images=None,
             if k not in keep:
                 tr[k] = lang.ellipsis(tr[k], glyph, mark)
 
-    order = {b["id"]: i for i, b in enumerate(blocks)}
-    dropped = {b["id"] for b in blocks if linked and b.get("drop")}
-    notes = all_notes(work, order, to, excluded=dropped)
+    notes = all_notes(work, _note_order(blocks), to)
     notes = {k: v for k, v in notes.items() if k in tr}
     if glyph:
         for v in notes.values():
@@ -1011,21 +1013,9 @@ def unfinished_edits(work, log, T=None, to=""):
 WORK = re.compile(r"[«\"“„]([^«»\"“”„]{3,80})[»\"”“]|\*([^*\n]{3,80})\*")
 
 
-def _source_items(work, to=""):
-    """Цитаты, приведённые по чужому переводу: по одной на понятие."""
-    out, seen = [], set()
-    for sub, key in (("tr", "footnotes"), ("ed", "footnotes"), ("nt", "notes")):
-        d = lpath(work, sub, to)
-        if not os.path.isdir(d):
-            continue
-        for n in sorted(os.listdir(d)):
-            if not n.endswith(".json"):
-                continue
-            for it in json.load(open(os.path.join(d, n), encoding="utf-8")).get(key) or []:
-                if it.get("kind") == "source" and it["term"].lower() not in seen:
-                    seen.add(it["term"].lower())
-                    out.append(it)
-    return out
+def _source_items(work, to="", order=None):
+    return [it for it, _ in note_items(work, to, ("tr", "ed", "nt"), order=order)
+            if it.get("kind") == "source"]
 
 
 def _by_work(items):
@@ -1034,8 +1024,12 @@ def _by_work(items):
     Порядок сохраняем: первое появление задаёт место группы в списке. Без
     названия — своя группа на каждую, такие ни с чем не сверяются.
     """
-    out, at = [], {}
+    out, at, seen = [], {}, set()
     for it in items:
+        term = it["term"].lower()
+        if term in seen:
+            continue
+        seen.add(term)
         m = WORK.search(it["text"])
         key = (m.group(1) or m.group(2)).strip(" .,;:") if m else None
         if key and key.lower() in at:
@@ -1047,7 +1041,7 @@ def _by_work(items):
     return out
 
 
-def sources_report(work, log, T=None, to=""):
+def sources_report(work, log, T=None, to="", blocks=None):
     T = T or lang.T
     """Все цитаты, приведённые по чужому переводу, — списком.
 
@@ -1056,33 +1050,19 @@ def sources_report(work, log, T=None, to=""):
     человеческая, и список нужен, чтобы она заняла минуты, а не чтение всей
     книги.
     """
-    items = []
-    for sub, key in (("tr", "footnotes"), ("ed", "footnotes"), ("nt", "notes")):
-        d = lpath(work, sub, to)
-        if not os.path.isdir(d):
-            continue
-        for n in sorted(os.listdir(d)):
-            if n.endswith(".json"):
-                for it in json.load(open(os.path.join(d, n), encoding="utf-8")).get(key) or []:
-                    if it.get("kind") == "source":
-                        items.append(it)
+    order = _note_order(blocks) if blocks is not None else None
+    items = _source_items(work, to, order)
     if not items:
         return
     log("")
     log(T("sources_head", len(items)))
-    seen, uniq = set(), []
-    for it in items:
-        k = it["term"].lower()
-        if k not in seen:
-            seen.add(k)
-            uniq.append(it)
 
     def one(it, pad=""):
         flag = "  !! по памяти" if "памят" in it["text"].lower() else ""
         log(f"{pad}  [{it['block']}] {it['term']}{flag}")
         log(f"{pad}      {_cut(it['text'], 150)}")
 
-    for work, group in _by_work(uniq):
+    for work, group in _by_work(items):
         # Одну и ту же книгу редактор приписывает разным переводчикам, а одну
         # и ту же фразу передаёт в двух кусках по-разному — куски правятся
         # порознь и друг друга не видят. Существует ли перевод, машина
@@ -1403,13 +1383,8 @@ def qa(work, blocks, log, T=None, src_lang=None, to="ru", ocr=False):
     log(T("qa7"))
     svc = re.compile(r"\bs\d+\.b\d+\b|\bb\d{4}\b|\[\[\[")
     dirty = [i for i, t in tr.items() if i in src and svc.search(t)]
-    ndirty = []
-    for sub in ("tr", "ed", "vf", "nt"):
-        for _, p_ in chunk_files(lpath(work, sub, to)):
-            for fn in (json.load(open(p_, encoding="utf-8")).get("footnotes")
-                       or []):
-                if svc.search(fn.get("text", "") + fn.get("term", "")):
-                    ndirty.append(fn.get("block"))
+    ndirty = [fn.get("block") for fn, _ in note_items(work, to, order=_note_order(blocks))
+              if svc.search(fn.get("text", "") + fn.get("term", ""))]
     # Задвоенный абзац: сверка промахнулась идентификатором — и соседний
     # блок стал копией. Авторские рефрены короче и не идут стеной подряд.
     dup, prev = [], ("", None)

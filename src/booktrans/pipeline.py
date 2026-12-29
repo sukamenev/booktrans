@@ -1113,7 +1113,7 @@ def chunk_files(d):
     return [(n, p) for _, n, p in sorted(out, key=lambda x: x[0])]
 
 
-def _save(path, obj, keep=True, stamp=True):
+def _save(path, obj, keep=True, stamp=True, owners=None):
     """Записать файл куска целиком или никак.
 
     При `--jobs > 1` соседний поток читает хвост предыдущего куска ровно
@@ -1125,15 +1125,23 @@ def _save(path, obj, keep=True, stamp=True):
     кусок стал восьмидесятым. Тогда `--only translate --chunks 29` пишет
     `tr/0029.json` для нового двадцать девятого куска и стирает переводы,
     лежавшие там от старого. На живой книге так пропало 104 блока из 701, и
-    увидеть это можно было только на сборке. Читают эти файлы по номерам
-    блоков, а не по именам, поэтому лишняя запись безвредна: не подойдёт
-    отпечаток — её просто не возьмут.
+    увидеть это можно было только на сборке. Сохраняем соседние переводы
+    вместе с пояснениями, если более свежей копии нет в другом файле.
     """
     if keep and os.path.exists(path):
         try:
             was = json.load(open(path, encoding="utf-8"))
         except Exception:
             was = {}
+        if "tr" in obj and "tr" in was:
+            # Не обновляем время устаревших копий соседних переводов.
+            stale = {k for k in was["tr"] if owners and owners.get(k, path) != path}
+            for bid in stale:
+                del was["tr"][bid]
+                (was.get("src") or {}).pop(bid, None)
+            replaced = stale | obj["tr"].keys()
+            kept = [n for n in was.get("footnotes") or [] if n["block"] not in replaced]
+            obj["footnotes"] = kept + (obj.get("footnotes") or [])
         for k in BY_BLOCK:
             if isinstance(was.get(k), dict) and isinstance(obj.get(k), dict):
                 if k == "edits":
@@ -1489,11 +1497,13 @@ def translate(work, chunks, agent, system, task, retries, log, only=None,
     # готовность считаем по блокам, а не по именам файлов: если нарезка
     # изменилась, старый файл покроет не те блоки и оставит дыру
     have, old = {}, False
+    owners = {}
     for _, p_ in chunk_files(lpath(work, "tr", to)):
         x = json.load(open(p_, encoding="utf-8"))
         fp = x.get("src") or {}
         old = old or not fp
         have.update({k: fp.get(k) for k in x["tr"]})
+        owners.update(dict.fromkeys(x["tr"], p_))
     if old:
         log("  " + T("no_fingerprint"))
 
@@ -1644,7 +1654,8 @@ def translate(work, chunks, agent, system, task, retries, log, only=None,
                             if meta.get(k)},
                          "tr": res,
                          "src": {b["id"]: fingerprint(b["text"])
-                                 for b in translatable(c["blocks"])}})
+                                 for b in translatable(c["blocks"])}}, owners=owners)
+        owners.update(dict.fromkeys(res, out_path))
         # Пустой конспект — признак сломанного протокола, а не молчания
         # модели: значит, служебные ярлыки в ответе не совпали с теми, что
         # ищет разборщик. Молча это не проходит, потому что конспект и список
@@ -2728,20 +2739,48 @@ def _lead(it):
     return f"{lead} — {t}"
 
 
+def _translation_notes(folder):
+    # Более свежий перевод отменяет прежние пояснения, даже если новых нет.
+    seen, notes = set(), {}
+    for name, path in reversed(chunk_files(folder)):
+        with open(path, encoding="utf-8") as stream:
+            data = json.load(stream)
+        tr = data.get("tr") or {}
+        notes[name] = [it for it in data.get("footnotes") or []
+                       if it["block"] not in tr or it["block"] not in seen]
+        seen.update(tr)
+    for name in sorted(notes):
+        yield from notes[name]
+
+
+def note_items(work, to, stages=("tr", "ed", "vf", "nt"), *, order=None):
+    """Актуальные пояснения по проходам до удаления повторов терминов."""
+    for sub in stages:
+        folder = lpath(work, sub, to)
+        if sub == "tr":
+            items = _translation_notes(folder)
+            if order is not None:
+                items = sorted((it for it in items if it["block"] in order),
+                               key=lambda it: order[it["block"]])
+            for item in items:
+                yield item, sub
+            continue
+        if not os.path.isdir(folder):
+            continue
+        key = "notes" if sub == "nt" else "footnotes"
+        for name in sorted(os.listdir(folder)):
+            if not name.endswith(".json"):
+                continue
+            with open(os.path.join(folder, name), encoding="utf-8") as stream:
+                for item in json.load(stream).get(key) or []:
+                    if order is None or item["block"] in order:
+                        yield item, sub
+
+
 def all_notes(work, order, to="", *, excluded=()):
     """Все сноски в порядке следования по книге, по одной на блок."""
     got, seen = {}, set()
-    src = []
-    for sub, key in (("tr", "footnotes"), ("ed", "footnotes"),
-                     ("vf", "footnotes"), ("nt", "notes")):
-        d = lpath(work, sub, to)
-        if not os.path.isdir(d):
-            continue
-        for n in sorted(os.listdir(d)):
-            if n.endswith(".json"):
-                src += [(it, sub) for it in
-                        json.load(open(f"{d}/{n}", encoding="utf-8")).get(key) or []]
-    for it, sub in src:
+    for it, sub in note_items(work, to, order=order):
         # Исключённый блок не должен занять термин раньше видимого пояснения.
         if it["block"] in excluded:
             continue

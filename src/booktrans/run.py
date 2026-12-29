@@ -697,6 +697,6 @@ class Run:
                  bool(self.made_by_ocr))
         build.unfinished_edits(w, log, self.T, a.to)
         build.review_report(w, log, to=a.to)
-        build.sources_report(w, log, to=a.to)
+        build.sources_report(w, log, to=a.to, blocks=self.blocks)
         build.usage_report(w, log, self.T, a.to)
         return True
