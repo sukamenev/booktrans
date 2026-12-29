@@ -406,6 +406,60 @@ class FlowCheck(unittest.TestCase):
                     if 'id="k"' in markup:
                         self.assertEqual(blocks[2].get('anchors'), ['k'])
 
+    def test_verse_page(self):
+        body = ('<p><a href="#end">Contents</a><br/>Next</p>'
+                '<img src="pic.png" alt="pic"/><p id="end"><em>Last</em></p>')
+        blocks = self.read_synthetic('epub', body, {'p|': 'verse'}, picture=True)
+        self.assertEqual([(b['kind'], b['text']) for b in blocks],
+                         [('verse', '<a1>Contents</a1><br>Next'), ('image', 'pic.png'),
+                          ('verse', '<i>Last</i>')])
+        self.assertEqual(blocks[0]['links'], ['#s01.b0003'])
+        self.assertEqual(blocks[2]['id'], 's01.b0003')
+
+    def test_verse_on_filtered_pages(self):
+        for tail, expected in [('<p>Contents unknown.</p>', ['Contents unknown.']),
+                               ('<h2>Part</h2>' * 5, ['Part'] * 5)]:
+            with self.subTest(tail=tail):
+                body = '<p class="line">Line</p>' + tail
+                blocks = self.read_synthetic('epub', body, {'p|line': 'verse'})
+                self.assertEqual([b['text'] for b in blocks], ['Line'] + expected)
+
+    def test_verse_on_another_page(self):
+        # Карта стихов не должна отменять фильтры на соседней странице.
+        for toc in ('<p>Contents</p>', '<h2>Part</h2>' * 5,
+                    '<p><a href="https://example.org/">Part</a></p>' * 5):
+            with self.subTest(toc=toc), tempfile.TemporaryDirectory() as d:
+                path = Path(d) / 'test.epub'
+                epub(path, '<p>Intro</p><p class="line">Line</p>', cover_body=toc)
+                blocks = E.read_book(str(path), styles={'p|line': 'verse'})[1]
+                self.assertEqual([b['text'] for b in blocks], ['Intro', 'Line'])
+
+    def test_verse_outside_navigation(self):
+        nav = ''.join(f'<nav epub:type="{kind}"><h2>Contents</h2><ol><li>Entry</li></ol></nav>'
+                      for kind in ('toc', 'page-list', 'landmarks', 'lot'))
+        body = (f'<section id="start">{nav}Intro<a href="#line">1</a>'
+                '<p id="line"><a href="#start">Line</a></p></section>')
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'test.epub'
+            epub(path, body + '<p>Downloaded from example.org</p>')
+            meta, blocks, _, _ = E.read_book(str(path), styles={'p|': 'verse'})
+        self.assertEqual(meta['_cleaned']['watermarks'], 1)
+        self.assertEqual([(b['kind'], b['text']) for b in blocks],
+                         [('p', 'Intro<a1>1</a1>'), ('verse', '<a1>Line</a1>')])
+        self.assertEqual(blocks[0]['links'], ['#s01.b0002'])
+        self.assertEqual(blocks[1]['links'], ['#s01.b0001'])
+        blocks = self.read_synthetic('epub', 'First' + nav + 'Second', {'body|': 'verse'})
+        self.assertEqual([b['text'] for b in blocks], ['First', 'Second'])
+
+    def test_verse_navigation_controls(self):
+        nav = '<nav epub:type="page-list"><h2>Contents</h2><ol><li>42</li></ol></nav>'
+        with self.assertRaises(E.BadBook):
+            self.read_synthetic('epub', nav + '<p>Entry</p>', {'li|': 'verse'})
+        # Уже читавшаяся страница не должна потерять навигацию.
+        body = '<p>Intro</p>' + nav + '<p class="line">Line</p>'
+        blocks = self.read_synthetic('epub', body, {'p|line': 'verse'})
+        self.assertEqual([b['text'] for b in blocks], ['Intro', 'Contents', '42', 'Line'])
+
     def test_svg_cover(self):
         cover = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1">'
                  '<title>Cover</title><desc>Image description</desc>'

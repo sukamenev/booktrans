@@ -1142,11 +1142,40 @@ def _epub(path, styles=None, encoding=None, ask=None):
         _drop_hidden(root)
         roles = indexing.doc_roles(root)
         got, anchors = _doc_blocks(root, styles, get_image, stats, roles)
-        at = {}
-        for a, i in anchors.items():
-            at.setdefault(i, []).append(a)
         plain = " ".join(_bare(x[1]) for x in got if x[0] in ("p", "title")).strip()
-        if not plain:
+        # Оглавление не всегда подписано словом «Contents»: бывает страница
+        # сразу из «Chapter 1… Chapter 16». Примета — почти все блоки
+        # короткие и ведут в другие файлы книги. На живой книге такие
+        # «главы без содержания» уходили в перевод заголовками.
+        texty = [x for x in got if x[0] in ("p", "title", "subtitle")]
+        linked = [x for x in texty
+                  if any(not l.startswith("#") for l in (x[2] or ()))]
+        # Второй вид той же страницы: карта стилей превращает строки
+        # оглавления в заголовки, а ссылки на целые файлы разбор не хранит.
+        # Пять и больше коротких заголовков подряд без единого абзаца —
+        # оглавление, сколько бы ссылок ни уцелело.
+        heads_only = all(x[0] in ("title", "subtitle") for x in texty)
+        junk = (JUNK_PAGE.match(plain) and len(plain.split()) < 120) or (
+            not roles and len(texty) >= 5
+            and (len(linked) >= len(texty) * 0.8 or heads_only)
+            and all(len(_bare(x[1])) <= 60 for x in texty))
+        # Только на отсеянных страницах проверяем, есть ли стихи вне навигации.
+        recover = (not plain or junk) and any(x[0] == "verse" for x in got)
+        if recover:
+            navs = [el for el in root.iter() if el.tag in ("nav", XH + "nav")]
+            if navs:
+                # Пустой nav разделяет соседние участки текста. Повторный разбор
+                # пересчитает якоря, а копия статистики исключит двойной учёт.
+                for nav in navs:
+                    tail = nav.tail
+                    nav.clear()
+                    nav.tail = tail
+                body, targets = _doc_blocks(root, styles, get_image, stats.copy(),
+                                            indexing.doc_roles(root))
+                recover = any(x[0] == "verse" for x in body)
+                if recover:
+                    got, anchors = body, targets
+        if not plain and not recover:
             # Страница без текста — не мусор, а вклейка или обложка: прежде
             # она выбрасывалась целиком, и картинка пропадала из книги.
             # Первая такая страница с единственной картинкой — обложка,
@@ -1163,26 +1192,12 @@ def _epub(path, styles=None, encoding=None, ask=None):
                 blocks.append({"id": f"s{sec:02d}.b{n:04d}",
                                "kind": "image", "text": text})
             continue
-        if JUNK_PAGE.match(plain) and len(plain.split()) < 120:
-            stats["junk_pages"] += 1
-            continue                          # оглавление, реклама, навигация
-        # Оглавление не всегда подписано словом «Contents»: бывает страница
-        # сразу из «Chapter 1… Chapter 16». Примета — почти все блоки
-        # короткие и ведут в другие файлы книги. На живой книге такие
-        # «главы без содержания» уходили в перевод заголовками.
-        texty = [x for x in got if x[0] in ("p", "title", "subtitle")]
-        linked = [x for x in texty
-                  if any(not l.startswith("#") for l in (x[2] or ()))]
-        # Второй вид той же страницы: карта стилей превращает строки
-        # оглавления в заголовки, а ссылки на целые файлы разбор не хранит.
-        # Пять и больше коротких заголовков подряд без единого абзаца —
-        # оглавление, сколько бы ссылок ни уцелело.
-        heads_only = all(x[0] in ("title", "subtitle") for x in texty)
-        if (not roles and len(texty) >= 5
-                and (len(linked) >= len(texty) * 0.8 or heads_only)
-                and all(len(_bare(x[1])) <= 60 for x in texty)):
+        if junk and not recover:
             stats["junk_pages"] += 1
             continue
+        at = {}
+        for a, i in anchors.items():
+            at.setdefault(i, []).append(a)
         doc_blocks = []
         for i, (kind, text, lnk, note_id, *sp) in enumerate(got):
             n += 1
