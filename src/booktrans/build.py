@@ -716,6 +716,8 @@ def build_book(work, meta, blocks, cover, dest, log, partial=False, images=None,
             # Знак пояснения ставим только в переводе, до перенумерации ссылок.
             if kind == "p":
                 text = _anchor_explanation(text, bid, notes.get(bid), outside_link=resolve_note_links)
+            elif kind == "verse" and ext in (".fb2", ".fb2.zip"):
+                text = _anchor_explanation(text, bid, notes.get(bid))
             if resolve_note_links:
                 if original:
                     original, _ = _resolve_notes(original, links, notes_map)

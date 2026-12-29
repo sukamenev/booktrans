@@ -234,6 +234,29 @@ class Notes(unittest.TestCase):
                 self.assertEqual(s.count("Included"), 1)
                 self.assertIn("Alpha[^2]" if fmt == "md" else 'id="n2"', s)
 
+    def test_fb2_verse_lines(self):
+        blocks = [dict(id="v", kind="verse", text="<i>Source<br>Second</i>")]
+        docs, _ = render(self.root, blocks, "fb2")
+        lines = ET.fromstring(docs["fb2"]).findall(".//{*}stanza/{*}v")
+        self.assertEqual([v.findtext("{*}emphasis") for v in lines], ["Target", "Second"])
+
+    def test_fb2_verse_explanation(self):
+        blocks = [dict(id="v", kind="verse", text="First<br><a1>Source end</a1><br>Last",
+                       links=[URL])]
+        notes = {"v": dict(text="Explanation", terms=["Target"])}
+        docs, _ = render(self.root, blocks, "fb2", notes, bilingual=True)
+        root = ET.fromstring(docs["fb2"])
+        lines = root.findall(".//{*}stanza/{*}v")
+        self.assertEqual(len(root.findall(".//{*}v//{*}a[@type='note']")), 1)
+        self.assertEqual(["".join(v.itertext()) for v in lines],
+                         ["First", "Source end", "Last", "First", "Target end[1]", "Last"])
+        self.assertEqual([v.get("id") for v in lines], ["v", None, None, None, None, None])
+        links = lines[4].findall("{*}emphasis/{*}a")
+        href = "{http://www.w3.org/1999/xlink}href"
+        self.assertEqual([a.get(href) for a in links], [URL, "#n1"])
+        self.assertEqual(links[1].get("type"), "note")
+        self.assertIn("Explanation", "".join(root.find(".//{*}section[@id='n1']").itertext()))
+
     def test_paragraph_explanation_after_link(self):
         blocks = [dict(id="p", kind="p", text="See <a1>1[^7]</a1> end", links=["#ref"]),
                   dict(id="a", kind="note", note_id="ref", text="Alpha")]

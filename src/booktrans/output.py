@@ -1870,6 +1870,18 @@ def write_fb2(dest, meta, items, notes, images, note_prefix, st=None, cover=None
             w("</stanza></poem>")
             in_poem = False
 
+    def translated_lines(b, text):
+        # Знак ставим по метке, иначе добавляем после последней строки.
+        a = ""
+        if b["id"] in nid:
+            num = next(n for k, n, _, _ in note_seq if k == nid[b["id"]])
+            sign = _note_sign(num, kw.get("separate_note_labels"))
+            a = f'<a l:href="#{nid[b["id"]]}" type="note">{sign}</a>'
+        parts = _br_parts(text)
+        for k, part in enumerate(parts):
+            body, a = _anchored(esc(part, b.get("links"), notes_map), b["id"], a)
+            yield body, a if k == len(parts) - 1 else ""
+
     was_title, after_img = False, False
     for b in blocks:
         text = anchored.get(b["id"]) or tr.get(b["id"], "")
@@ -1922,11 +1934,17 @@ def write_fb2(dest, meta, items, notes, images, note_prefix, st=None, cover=None
             if not in_poem:
                 w("<poem><stanza>")
                 in_poem = True
-            if kw.get("bilingual") and b["text"].strip():
-                w(f"<v{aid(b)}>{esc(b['text'], b.get('links'), notes_map)}</v>")
-                w(f"<v><emphasis>{esc(text, b.get('links'), notes_map)}</emphasis></v>")
-            else:
-                w(f"<v{aid(b)}>{esc(text, b.get('links'), notes_map)}</v>")
+            two = kw.get("bilingual") and b["text"].strip()
+            anchor = aid(b)
+            if two:
+                for part in _br_parts(b["text"]):
+                    w(f"<v{anchor}>{esc(part, b.get('links'), notes_map)}</v>")
+                    anchor = ""
+            for body, tail in translated_lines(b, text):
+                if two:
+                    body = f"<emphasis>{body}</emphasis>"
+                w(f"<v{anchor}>{body}{tail}</v>")
+                anchor = ""
         elif b["kind"] == "code":
             # В fb2 нет <pre>: листинг идёт строкой на абзац, а отступ держится
             # неразрывными пробелами — обычные читалка схлопнет.
@@ -1977,14 +1995,6 @@ def write_fb2(dest, meta, items, notes, images, note_prefix, st=None, cover=None
             if not open_sec:
                 w("<section>")
                 open_sec = True
-            a = ""
-            if b["id"] in nid:
-                num = next(n for k, n, _, _ in note_seq if k == nid[b["id"]])
-                sign = _note_sign(num, kw.get("separate_note_labels"))
-                a = f'<a l:href="#{nid[b["id"]]}" type="note">{sign}</a>'
-            # Перенос строки внутри абзаца: у <p> в fb2 нет <br/>, строки
-            # выходят соседними абзацами; знак сноски — где его метка, иначе
-            # на последней.
             two = kw.get("bilingual") and not b.get("asis") and b["text"].strip()
             style = kw.get("bilingual_style") or "light"
             if two:
@@ -1992,11 +2002,8 @@ def write_fb2(dest, meta, items, notes, images, note_prefix, st=None, cover=None
                     w(f"<p{aid(b) if k == 0 else ''}>{esc(part, b.get('links'), notes_map)}</p>")
                 if style == "cite":
                     w("<cite>")
-            parts = _br_parts(text)
             tl = (meta or {}).get("target_lang", "")
-            for k, part in enumerate(parts):
-                body, a = _anchored(esc(part, b.get('links'), notes_map), b["id"], a)
-                tail = a if k == len(parts) - 1 else ""
+            for k, (body, tail) in enumerate(translated_lines(b, text)):
                 if two:
                     if style == "italic":
                         body = f"<emphasis>{body}</emphasis>"
