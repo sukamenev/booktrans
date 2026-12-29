@@ -413,9 +413,10 @@ class Run:
         a, T, log, blocks = self.args, self.T, self.log, self.blocks
         self.chunks = pipeline.make_chunks(blocks, a.chunk_words)
         paras = sum(1 for b in blocks if b["kind"] == "p")
+        text_blocks = paras + sum(1 for b in blocks if b["kind"] == "verse")
         heads = sum(1 for b in blocks if b["kind"] == "title")
         total_words = sum(c["words"] for c in self.chunks)
-        log("  " + T("counts", paras, total_words, len(self.chunks), heads))
+        log("  " + T("counts", text_blocks, total_words, len(self.chunks), heads))
         if self.meta.get("links"):
             log("  " + T("links_found", self.meta["links"]))
         share = lang.target_share(blocks, a.to)
@@ -424,9 +425,9 @@ class Run:
             log("  " + T("stop_same_lang", share))
             log("  " + T("same_lang_hint"))
             sys.exit(1)
-        if paras < 20 and total_words < 500:
+        if text_blocks < 20 and total_words < 500:
             log("")
-            log("  " + T("stop_no_text", paras, total_words))
+            log("  " + T("stop_no_text", text_blocks, total_words))
             log("  " + T("no_text_hint"))
             sys.exit(1)
         if not heads:

@@ -15,12 +15,13 @@ import shutil
 import signal
 import sys
 import tempfile
+from unittest.mock import Mock, patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "src"))
 
 from booktrans import cli, lang                             # noqa: E402
-from booktrans.run import chunk_numbers, locked             # noqa: E402
+from booktrans.run import Run, chunk_numbers, locked        # noqa: E402
 
 for k in list(os.environ):
     if k.startswith("BT_"):
@@ -72,6 +73,32 @@ def main():
                 ok(option + " " + value + " отклоняется", exc.code == 2)
             else:
                 ok(option + " " + value + " отклоняется", False)
+
+    # ---- объём книги и отдельный порог проверки языка
+    def measure(prose, verses, words, stop=None, *, share=0.0, verse="one<br>two three"):
+        messages = []
+        run = Run(args(), ".", lambda line: messages.append(line.strip()), Mock(), [])
+        run.meta = {}
+        run.blocks = [{"kind": "title", "text": "Heading"}]
+        run.blocks.extend({"kind": "p", "text": "one two three"} for _ in range(prose))
+        run.blocks.extend({"kind": "verse", "text": verse} for _ in range(verses))
+        name = f"{prose} p, {verses} verse, {words} слов, доля {share}"
+        with patch.object(lang, "target_share", return_value=share):
+            try:
+                run.measure()
+            except SystemExit as exc:
+                ok(name, exc.code == 1 and stop in messages, messages)
+            else:
+                ok(name, stop is None, messages)
+        ok("счёт: " + name, lang.T("counts", prose + verses, words, 1, 1) in messages, messages)
+
+    measure(20, 0, 61)
+    measure(19, 1, 61, share=1.0)
+    measure(20, 0, 61, lang.T("stop_same_lang", 1.0), share=1.0)
+    measure(0, 20, 61)
+    measure(0, 19, 58, lang.T("stop_no_text", 19, 58))
+    measure(0, 1, 499, lang.T("stop_no_text", 1, 499), verse="word " * 498)
+    measure(0, 1, 500, verse="word " * 499)
 
     # ---- номера кусков
     got = chunk_numbers("5, 6,41-43")
