@@ -431,6 +431,18 @@ class FlowCheck(unittest.TestCase):
                 blocks = self.read_synthetic(ext, body, prefix=prefix)
                 self.assertEqual([b['kind'] for b in blocks], ['p'] * 3 + ['verse'] * 3)
 
+    def test_verse_context_prefix_comma(self):
+        prefix = 'z3998: http://www.daisy.org/z3998/2012/vocab/structure/'
+        other = ' se: https://example.org/'
+        body = '<blockquote epub:type="z3998:poem"><p>A<br/>B</p></blockquote>'
+        for ext in ('epub', 'html'):
+            with self.subTest(ext=ext):
+                blocks = self.read_synthetic(ext, body, prefix=prefix + ',' + other)
+                self.assertEqual(blocks[0]['kind'], 'verse')
+                self.assertEqual(blocks, self.read_synthetic(ext, body, prefix=prefix + other))
+                for suffix in (',', ',other' + other):
+                    self.assertEqual(self.read_synthetic(ext, body, prefix=prefix + suffix)[0]['kind'], 'p')
+
     def test_verse_context_roles(self):
         body = ('<section epub:type="z3998:verse"><header><p>Head</p></header>'
                 '<p class="part">Part</p><p class="omit">Skip</p>'

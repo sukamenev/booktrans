@@ -795,6 +795,8 @@ def _verse_types(root):
     if html is None:
         html = root
     decl = html.get(EPUB_OPS + "prefix") or html.get("epub:prefix", "")
+    # Standard Ebooks ставит запятую перед следующим объявлением префикса.
+    decl = re.sub(r",(?=\s+\S+:\s+\S)", "", decl)
     prefixes = {"z3998"}
     for name, uri in re.findall(r"(\S+):\s+(\S+)", decl):
         if re.fullmatch(r"https?://www\.daisy\.org/z3998/2012/vocab/structure/?", uri):
