@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Проверка реестра стихотворных строк.
+"""Проверка реестра стихотворных строк и нарезки стихов.
 
 Стихи повторяются: рефрены, поэма, которую герой дочитывает через сто
 страниц. Один оригинал обязан переводиться одинаково, а переводчик работает
@@ -9,6 +9,7 @@
 """
 import os
 import sys
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "src"))
@@ -49,6 +50,16 @@ def main():
     # разметка не меняет отпечатка строки
     chunk3 = [{"id": "s40.b0001", "kind": "verse", "text": f"<i>{line}</i>"}]
     ok("курсив не рвёт совпадение", bool(P.verse_canon(state, chunk3)))
+
+    # Даже короткие строки распределяем по кускам без одинокого хвоста.
+    with patch.multiple(P, MAX_VERSE=24, MAX_BLOCKS=70, VERSE_GROUP=4, MAX_WORDS=1.4):
+        for kind, count, expected in (("verse", 24, [24]), ("verse", 25, [16, 9]),
+                                      ("verse", 73, [20, 20, 20, 13]), ("p", 25, [25])):
+            blocks = [dict(id=str(i), kind=kind, text="word " * 8) for i in range(count)]
+            parts = [c["blocks"] for c in P.make_chunks(blocks, 2600)]
+            sizes = [len(part) for part in parts]
+            ok(f"нарезка {kind}, блоков {count}",
+               sizes == expected and [b for part in parts for b in part] == blocks, sizes)
 
     print(f"\nслучаев: {seen}   с расхождениями: {bad}")
     return 1 if bad else 0

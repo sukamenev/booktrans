@@ -136,13 +136,15 @@ def _split_section(blocks, target, limit):
     """Одну секцию — на примерно равные части, а не «до предела и огрызок»."""
     total = sum(words(b["text"]) for b in blocks)
     n_blocks = sum(1 for b in blocks if b["kind"] in ("p", "verse", "note", "table"))
-    if total <= limit and n_blocks <= MAX_BLOCKS:
+    verse_count = sum(1 for b in blocks if b["kind"] == "verse")
+    verse_parts = -(-verse_count // MAX_VERSE) if MAX_VERSE > 0 else 0
+    if total <= limit and n_blocks <= MAX_BLOCKS and verse_parts <= 1:
         return [blocks]
     n = max(1, round(total / target))
     while total / n > limit:
         n += 1
     # ...и столько же раз, сколько нужно, чтобы блоков в куске было немного
-    n = max(n, -(-n_blocks // MAX_BLOCKS))
+    n = max(n, -(-n_blocks // MAX_BLOCKS), verse_parts)
     target = total / n
     ok = _cut_points(blocks)
     parts, cur, cw, done = [], [], 0, 0
