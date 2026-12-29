@@ -170,7 +170,7 @@ class Run:
         чтение нужнее чистого статуса. Молчать об этом итог не должен."""
         if not self.chunks:
             return
-        gaps = pipeline.pass_gaps(self.work, self.chunks, self.args.to)
+        gaps = pipeline.pass_gaps(self.work, self.chunks, self.args.to, full=self.args.full_verify)
         if not gaps:
             return
         T, log = self.T, self.log

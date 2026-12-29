@@ -1064,7 +1064,7 @@ def chunk_ranges(idx):
     return ",".join(out)
 
 
-def _translation_state(files, owners=None):
+def _translation_state(files, owners=None, raw=None):
     """Отпечатки оригинала по последнему переводу каждого блока."""
     have, old = {}, False
     for _, path in files:
@@ -1073,6 +1073,8 @@ def _translation_state(files, owners=None):
         fp = x.get("src") or {}
         old = old or not fp
         have.update({k: fp.get(k) for k in x["tr"]})
+        if raw is not None:
+            raw.update(x["tr"])
         if owners is not None:
             owners.update(dict.fromkeys(x["tr"], path))
     return have, old
@@ -1086,7 +1088,36 @@ def _translated(c, have):
                for b in translatable(c["blocks"]))
 
 
-def pass_gaps(work, chunks, to=""):
+def _edit_state(files, raw):
+    # Что уже отредактировано — тоже по блокам, а не по номерам файлов. Кусок,
+    # на котором правка оборвалась, считаем сделанным только до места обрыва.
+    ready, stuck = set(), {}
+    for _, path in sorted(files):
+        with open(path, encoding="utf-8") as stream:
+            x = json.load(stream)
+        bl = x.get("blocks") or []
+        at = x.get("stopped_at") or len(bl)
+        fp = x.get("src") or {}
+        # Считаем по `src`, а не по списку `blocks`. Имя файла — номер
+        # куска, а нарезка между прогонами меняется, и файл с тем же
+        # номером перезаписывается под другие блоки. Карты `src` и `edits`
+        # при этом сливаются со старыми, список `blocks` — заменяется. По
+        # нему выходило, что работа, сделанная при прежней нарезке, не
+        # сделана: на живой книге так теряло запись 201 блоков, и каждый
+        # запуск переделывал горстку кусков — а новая запись стирала
+        # предыдущую, и конца этому не было.
+        # Правка сделана по переводу; перевели заново — править надо снова.
+        if fp:
+            got = {i for i, f in fp.items() if f == fingerprint(raw.get(i, ""))}
+            ready |= got - set(bl[at:])
+        else:
+            ready.update(bl[:at])        # файлы прежних выпусков
+        for i in bl[at:]:
+            stuck[i] = x.get("model") or ""
+    return ready, stuck
+
+
+def pass_gaps(work, chunks, to="", *, full=True):
     """Проходы, начатые и не доведённые до конца: [(проход, сделано, всего,
     номера кусков без результата)]. Кусок без файла правки не правлен —
     так бывает, когда --self-edit never оставил очередь пустой; файл с
@@ -1095,21 +1126,36 @@ def pass_gaps(work, chunks, to=""):
     # Кусок без единого блока для модели — выброшенный указатель, список
     # литературы как есть — проходам не нужен, и его отсутствие не недоделка.
     out, want = [], [c for c in chunks if translatable(c["blocks"])]
-    files = chunk_files(lpath(work, "tr", to))
-    if files:
-        have, _ = _translation_state(files)
-        missing = [c["index"] for c in want if not _translated(c, have)]
+
+    def report(sub, indices, missing):
         if missing:
-            out.append(("tr", len(want) - len(missing), len(want), missing))
-    for sub in ("ed", "vf"):
-        done = set()
-        for _, p in chunk_files(lpath(work, sub, to)):
-            x = json.load(open(p, encoding="utf-8"))
-            if not (sub == "ed" and x.get("stopped_at")):
-                done.add(int(x.get("index") or os.path.basename(p)[:4]))
-        missing = [c["index"] for c in want if c["index"] not in done]
-        if done and missing:
-            out.append((sub, len(want) - len(missing), len(want), missing))
+            out.append((sub, len(indices) - len(missing), len(indices), missing))
+
+    files = chunk_files(lpath(work, "tr", to))
+    edits = chunk_files(lpath(work, "ed", to))
+    raw = {}
+    if files:
+        have, _ = _translation_state(files, raw=raw if edits else None)
+        report("tr", want, [c["index"] for c in want if not _translated(c, have)])
+    if edits:
+        ready, _ = _edit_state(edits, raw)
+        report("ed", want, [c["index"] for c in want
+                            if any(b["id"] not in ready for b in translatable(c["blocks"]))])
+
+    files = chunk_files(lpath(work, "vf", to))
+    if files:
+        by_index = {c["index"]: c for c in want}
+        orig = {b["id"]: b["text"] for c in want for b in c["blocks"]}
+        cur, _ = all_translations(work, to)
+        prepare, _ = _verify_checker(work, orig, cur, to, full, files)
+        required = {idx: {b["id"] for b in translatable(c["blocks"])}
+                    for idx, c in by_index.items()} if full else {}
+        for idx, ids, notes in _verify_inputs(work, by_index, orig, cur, to, full, None):
+            if not full:
+                required[idx] = set(ids)
+            if prepare(idx, ids, notes) is None:
+                required[idx].difference_update(ids)
+        report("vf", required, [idx for idx, ids in required.items() if ids])
     return out
 
 
@@ -1845,34 +1891,7 @@ def edit(work, chunks, agent, system, task, retries, log, only=None, jobs=1,
             if x.get("after_refusal"):
                 banned[k] = x.get("refused_by")
 
-    # Что уже отредактировано — тоже по блокам, а не по номерам файлов. Кусок,
-    # на котором правка оборвалась, считаем сделанным только до места обрыва.
-    ready, stuck = set(), {}
-    d = lpath(work, "ed", to)
-    if os.path.isdir(d):
-        for n in sorted(os.listdir(d)):
-            if not n.endswith(".json"):
-                continue
-            x = json.load(open(f"{d}/{n}", encoding="utf-8"))
-            bl = x.get("blocks") or []
-            at = x.get("stopped_at") or len(bl)
-            fp = x.get("src") or {}
-            # Считаем по `src`, а не по списку `blocks`. Имя файла — номер
-            # куска, а нарезка между прогонами меняется, и файл с тем же
-            # номером перезаписывается под другие блоки. Карты `src` и `edits`
-            # при этом сливаются со старыми, список `blocks` — заменяется. По
-            # нему выходило, что работа, сделанная при прежней нарезке, не
-            # сделана: на живой книге так теряло запись 201 блоков, и каждый
-            # запуск переделывал горстку кусков — а новая запись стирала
-            # предыдущую, и конца этому не было.
-            # Правка сделана по переводу; перевели заново — править надо снова.
-            if fp:
-                got = {i for i, f in fp.items() if f == fingerprint(raw.get(i, ""))}
-                ready |= got - set(bl[at:])
-            else:
-                ready.update(bl[:at])        # файлы прежних выпусков
-            for i in bl[at:]:
-                stuck[i] = x.get("model") or ""
+    ready, stuck = _edit_state(chunk_files(lpath(work, "ed", to)), raw)
 
     todo = []
     skipped = 0
@@ -2462,6 +2481,26 @@ def _verification_state(files, full):
     return checked
 
 
+def _verify_checker(work, orig, cur, to, full, files):
+    # Строки таблиц справочника — по оригиналам спорных блоков, см. split_ref.
+    rp = lpath(work, "scout.md", to)
+    ref_rows = split_ref(open(rp, encoding="utf-8").read())[1] \
+        if os.path.exists(rp) else []
+    name_rows = [r for r in ref_rows if r[2:3] and r[2] in ("CHARACTERS", "NAMES")]
+    checked = _verification_state(files, full)
+
+    def prepare(idx, ids, notes):
+        gaps = name_gaps(name_rows, {i: orig[i] for i in ids}, cur, to)
+        remark, shown, claims = claims_text(notes, gaps, ids)
+        key = None if full else idx
+        mark = fingerprint(remark)
+        if all((key, i, mark, fingerprint(cur[i])) in checked for i in ids):
+            return None
+        return remark, shown, claims
+
+    return prepare, ref_rows
+
+
 def verify(work, chunks, agent, system, task, retries, log, only=None,
            fallback=None, to="", jobs=1, full=False, self_edit="allow"):
     """Сверка замечаний редактора с оригиналом.
@@ -2500,28 +2539,14 @@ def verify(work, chunks, agent, system, task, retries, log, only=None,
         x = json.load(open(p_, encoding="utf-8"))
         for k in x.get("tr", {}):
             whose[k] = x.get("model") or ""
-    # Строки таблиц справочника — по оригиналам спорных блоков, см. split_ref.
-    rp = lpath(work, "scout.md", to)
-    ref_rows = split_ref(open(rp, encoding="utf-8").read())[1] \
-        if os.path.exists(rp) else []
     os.makedirs(lpath(work, "vf", to), exist_ok=True)
     done = skipped = added = fixed = 0
     n_all = len(chunks)
     lock = threading.Lock()
     pair_tpl = lang.prompt("verify_pair")[0]
 
-    name_rows = [r for r in ref_rows if r[2:3] and r[2] in ("CHARACTERS", "NAMES")]
-    checked = _verification_state(chunk_files(lpath(work, "vf", to)), full) if not only else {}
-
-    def prepare(idx, ids, notes):
-        gaps = name_gaps(name_rows, {i: orig[i] for i in ids}, cur, to)
-        remark, shown, claims = claims_text(notes, gaps, ids)
-        key = None if full else idx
-        mark = fingerprint(remark)
-        if all((key, i, mark, fingerprint(cur[i])) in checked for i in ids):
-            return None
-        return remark, shown, claims
-
+    files = [] if only else chunk_files(lpath(work, "vf", to))
+    prepare, ref_rows = _verify_checker(work, orig, cur, to, full, files)
     todo = []
     for item in _verify_inputs(work, by_index, orig, cur, to, full, only):
         if prepare(*item) is None:

@@ -49,7 +49,8 @@ def main():
             src={block["id"]: P.fingerprint(block["text"]) for block in blocks[:2]})
         gaps = P.pass_gaps(work, chunks[:2], "ru")
         ok("оба куска готовы после разделения", gaps == [], gaps)
-        gaps = P.pass_gaps(work, [dict(index=1, blocks=blocks)], "ru")
+        merged = [dict(index=1, blocks=blocks)]
+        gaps = P.pass_gaps(work, merged, "ru")
         ok("после объединения не хватает блока", gaps == [("tr", 0, 1, [1])], gaps)
         changed = dict(chunks[0], blocks=[dict(blocks[0], text="Updated.")])
         gaps = P.pass_gaps(work, [changed, chunks[1], dropped], "ru")
@@ -59,9 +60,10 @@ def main():
         put("tr", 2, saved=1, tr={b: "Old"}, src={b: P.fingerprint("Old.")})
         put("tr", 3, tr={c: "C"})  # старый перевод без отпечатков
         ok("без правки вовсе — не недоделка", P.pass_gaps(work, chunks, "ru") == [])
-        put("ed", 1)
-        put("ed", 2, stopped_at="s1.b0005")
-        put("vf", 1)
+        fp = {i: P.fingerprint(t) for i, t in ((a, "A"), (b, "B"), (c, "C"))}
+        # При повторной правке в src остаётся отпечаток блока за местом обрыва.
+        put("ed", 1, blocks=[a, b], src={a: fp[a], b: fp[b]}, stopped_at=1, edits={})
+        put("vf", 1, src={a: fp[a]}, remark=P.fingerprint(""), edits={})
         gaps = P.pass_gaps(work, chunks, "ru")
         ok("правка: без файла и с обрывом — без результата",
            ("ed", 1, 3, [2, 3]) in gaps, gaps)
@@ -71,6 +73,25 @@ def main():
            P.pass_gaps(work, chunks + [dropped], "ru"))
         ok("законченный перевод не в списке",
            not any(g[0] == "tr" for g in gaps), gaps)
+
+        put("ed", 1, blocks=[a, b, c], src=fp, edits={})
+        gaps = P.pass_gaps(work, chunks, "ru")
+        ok("после разделения осталась только сверка", gaps == [("vf", 1, 3, [2, 3])], gaps)
+        gaps = P.pass_gaps(work, merged, "ru")
+        ok("частичная сверка объединённого куска", gaps == [("vf", 0, 1, [1])], gaps)
+        ok("узкая сверка без замечаний не требуется",
+           P.pass_gaps(work, chunks, "ru", full=False) == [])
+        put("vf", 1, src=fp, remark=P.fingerprint(""), edits={})
+        gaps = P.pass_gaps(work, chunks, "ru")
+        ok("все проходы готовы после разделения", gaps == [], gaps)
+        put("ed", 1, blocks=[a, b, c], src=fp, edits={}, notes=f"{b}: check this number")
+        gaps = P.pass_gaps(work, chunks, "ru", full=False)
+        ok("новое замечание меняет готовность узкой сверки", gaps == [("vf", 0, 1, [1])], gaps)
+        put("ed", 1, blocks=[a, b, c], src=fp, edits={})
+        put("tr", 2, saved=3, tr={b: "New"})
+        gaps = P.pass_gaps(work, chunks, "ru")
+        ok("обновлённый перевод требует правки и сверки",
+           gaps == [("ed", 2, 3, [2]), ("vf", 2, 3, [2])], gaps)
 
     # Обрыв правки судится по абзацам прозы. Спорная сцена: 2 правки из 41, обе
     # в начале, дальше пусто — обрыв. Предметный указатель: одна опечатка в
