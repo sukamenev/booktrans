@@ -69,6 +69,21 @@ TAG = re.compile(r"</?[a-zA-Z][^>]*>")
 BR = re.compile(r"<br\s*/?>", re.I)
 
 
+def _check_breaks(src, result, *, optional=False):
+    """Сверяем переносы по блокам. Неудачную подстановку можно просто пропустить."""
+    for i in list(result):
+        if i not in src:
+            continue
+        expected = len(BR.findall(src[i]))
+        text, actual = BR.subn("<br>", result[i])
+        if actual == expected:
+            result[i] = text
+        elif optional:
+            del result[i]
+        else:
+            raise ValueError(T("breaks_changed", i, expected, actual))
+
+
 def strip(s, sep=""):
     return TAG.sub(sep, BR.sub(" ", s))
 
@@ -663,9 +678,15 @@ def verse_canon(state, blocks):
     случайно встретившаяся в прозе, механику не трогает.
     """
     known = state.get("verse") or {}
-    return {b["id"]: known[fingerprint(b["text"])]
-            for b in blocks
-            if b["kind"] == "verse" and fingerprint(b["text"]) in known}
+    src, canon = {}, {}
+    for b in blocks:
+        if b["kind"] == "verse":
+            key = fingerprint(b["text"])
+            if key in known:
+                src[b["id"]] = b["text"]
+                canon[b["id"]] = known[key]
+    _check_breaks(src, canon, optional=True)
+    return canon
 
 
 def verse_learn(state, blocks, res):
@@ -1564,6 +1585,7 @@ def _regrow(agent, system, task, blocks, res, retries, log, fallback=None):
         return res, 0
     # Берём новое только там, где оно ближе к длине оригинала: переспрос
     # тоже может выйти хуже, и молча заменять им готовое незачем.
+    _check_breaks(src, again, optional=True)
     n = 0
     for i in bad:
         if again.get(i) and abs(off(i, again[i]) - 1) < abs(off(i, res[i]) - 1):
@@ -1826,6 +1848,7 @@ def _parse_translate(out, expected, src=None):
             first = min(stubs, key=lambda i: expected.index(i)
                         if i in expected else 10 ** 9)
             raise Truncated(first, len(stubs), len(expected))
+        _check_breaks(src, res)
     twin = _twins(res, src or {}, expected)
     if twin:
         raise ValueError(f"один перевод на два блока: {twin[0]} и {twin[1]} "
@@ -2021,6 +2044,7 @@ def edit(work, chunks, agent, system, task, retries, log, only=None, jobs=1,
             # на обрубок запроса просила прислать текст, и кусок лёг готовым.
             if not res and "[[[NOTES]]]" not in o:
                 raise ValueError("ответ без разметки: ни блоков, ни [[[NOTES]]]")
+            _check_breaks(draft, res)
             swap = _swap_edit(res, draft)
             if swap:
                 raise ValueError(
@@ -2403,6 +2427,7 @@ def _parse_verify(out, want, must=None, size=None, snap=None):
             raise ValueError(f"исправление {fat[:3]} вдвое длиннее оригинала —"
                              " убери из него всё, кроме самого абзаца")
     if snap:
+        _check_breaks(snap, fixes)
         lost = [i for i, v in fixes.items() if _marks_differ(snap.get(i), v)]
         if lost:
             raise ValueError(f"исправление {lost[:3]} трогает служебные"
