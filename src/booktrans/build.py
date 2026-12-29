@@ -716,7 +716,7 @@ def build_book(work, meta, blocks, cover, dest, log, partial=False, images=None,
             # Знак пояснения ставим только в переводе, до перенумерации ссылок.
             if kind == "p":
                 text = _anchor_explanation(text, bid, notes.get(bid), outside_link=resolve_note_links)
-            elif kind == "verse" and ext in (".fb2", ".fb2.zip"):
+            elif kind == "verse":
                 text = _anchor_explanation(text, bid, notes.get(bid))
             if resolve_note_links:
                 if original:
@@ -737,7 +737,7 @@ def build_book(work, meta, blocks, cover, dest, log, partial=False, images=None,
                 elif kind in ("title", "subtitle") and bid not in index_tr and original != text:
                     # В оглавление идёт перевод, оригинал остаётся второй строкой заголовка.
                     bi_titles[bid] = original
-            if kind not in ("p", "image") and isinstance(text, str):
+            if kind not in ("p", "verse", "image") and isinstance(text, str):
                 text = output.strip_note_marks(text)
             prepared.append((output_kind, text, bid, links, *rest))
         items = prepared

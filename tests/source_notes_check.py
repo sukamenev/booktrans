@@ -257,6 +257,35 @@ class Notes(unittest.TestCase):
         self.assertEqual(links[1].get("type"), "note")
         self.assertIn("Explanation", "".join(root.find(".//{*}section[@id='n1']").itertext()))
 
+    def test_verse_explanation(self):
+        blocks = [dict(id="v", kind="verse", text="Source end<br>Last")]
+        for fmt, mark in (("html", '<sup><a href="#n1"'), ("epub", '<sup><a href="notes.xhtml#n1"'),
+                          ("md", "[^1]"), ("txt", " [1]"), ("tex", r"\footnote{")):
+            for term, word, bilingual in (("Target", "Target", False), ("Target", "Target", True),
+                                          ("Missing", "Last", False)):
+                with self.subTest(fmt=fmt, term=term, bilingual=bilingual):
+                    notes = {"v": dict(text="Explanation", terms=[term])}
+                    docs, _ = render(self.root, blocks, fmt, notes, bilingual=bilingual)
+                    s = "".join(docs.values())
+                    self.assertEqual(s.count(word + mark), 1)
+                    self.assertEqual(s.count("Explanation"), 1)
+
+    def test_verse_explanation_after_link(self):
+        blocks = [dict(id="v", kind="verse", text="<a1>Source[^7] end</a1><br>Last", links=[URL])]
+        notes = {"v": dict(text="Explanation", terms=["Last"])}
+        for fmt in FORMATS:
+            for bilingual in (False, True):
+                with self.subTest(fmt=fmt, bilingual=bilingual):
+                    docs, _ = render(self.root, blocks, fmt, notes, bilingual=bilingual)
+                    s = "".join(docs.values())
+                    href = URL.replace("&", "&amp;")
+                    marked = (f"[Target end]({URL})[^1]" if fmt == "md" else
+                              f'<a href="{href}">Target end</a><sup>')
+                    self.assertEqual(s.count(marked), 1)
+                    self.assertEqual(s.count("Explanation"), 1)
+                    self.assertEqual(s.count("Source end"), int(bilingual))
+                    self.assertNotIn("[^7]", s)
+
     def test_paragraph_explanation_after_link(self):
         blocks = [dict(id="p", kind="p", text="See <a1>1[^7]</a1> end", links=["#ref"]),
                   dict(id="a", kind="note", note_id="ref", text="Alpha")]
