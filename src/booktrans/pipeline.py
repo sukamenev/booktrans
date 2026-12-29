@@ -2398,6 +2398,70 @@ def _parse_verify(out, want, must=None, size=None, snap=None):
     return verdicts, notes, fixes
 
 
+def _verify_inputs(work, by_index, orig, cur, to, full, only):
+    """Полный прочёс идёт по нынешним кускам, узкая сверка — по файлам замечаний."""
+    notes_by_id = {}
+    files = chunk_files(lpath(work, "ed", to))
+    if not full:
+        files.sort(key=lambda item: int(item[0].split(".")[0]))
+    for name, path in files:
+        idx = int(name.split(".")[0])
+        if not full and only and idx not in only:
+            continue
+        with open(path, encoding="utf-8") as stream:
+            edit = json.load(stream)
+        notes = (edit.get("notes") or "").strip()
+        if not has_notes(notes):
+            if not full:
+                continue
+            notes = ""
+        if not full:
+            ids = [i for i in orig if i in notes and i in cur]
+            if ids:
+                yield idx, sorted(ids, key=_id_key), notes
+            continue
+
+        # src сохраняет также блоки прежней нарезки. Замечания относятся
+        # к последней записи blocks, а у старых файлов бывает только номер.
+        blocks = edit.get("blocks")
+        src = edit.get("src") or {}
+        if blocks is None:
+            blocks = src or [b["id"] for b in by_index.get(idx, {}).get("blocks", [])]
+        for i in src:
+            notes_by_id.setdefault(i, "")
+        notes_by_id.update(dict.fromkeys(blocks, notes))
+
+    if not full:
+        return
+    for idx, chunk in by_index.items():
+        if only and idx not in only:
+            continue
+        ids = [b["id"] for b in translatable(chunk["blocks"])
+               if b["id"] in cur and b["id"] in notes_by_id]
+        if not ids:
+            continue
+        sources = dict.fromkeys(notes_by_id[i] for i in ids)
+        if len(sources) == 1:
+            notes = next(iter(sources))  # сохраняем исходный отпечаток при разделении
+        else:
+            # В старом файле могут остаться замечания к уже переправленному блоку.
+            notes = "\n".join(line for text in sources for line in text.splitlines()
+                              if any(i in line and notes_by_id[i] == text for i in ids))
+        yield idx, sorted(ids, key=_id_key), notes
+
+
+def _verification_state(files, full):
+    # При полной сверке один прежний файл может покрыть несколько новых кусков.
+    checked = set()
+    for name, path in files:
+        with open(path, encoding="utf-8") as stream:
+            data = json.load(stream)
+        idx = None if full else int(name.split(".")[0])
+        for i, fp in (data.get("src") or {}).items():
+            checked.add((idx, i, data.get("remark"), fp))
+    return checked
+
+
 def verify(work, chunks, agent, system, task, retries, log, only=None,
            fallback=None, to="", jobs=1, full=False, self_edit="allow"):
     """Сверка замечаний редактора с оригиналом.
@@ -2446,52 +2510,24 @@ def verify(work, chunks, agent, system, task, retries, log, only=None,
     lock = threading.Lock()
     pair_tpl = lang.prompt("verify_pair")[0]
 
-    todo = [(int(n.split(".")[0]), ep)
-            for n, ep in chunk_files(lpath(work, "ed", to))
-            if not only or int(n.split(".")[0]) in only]
-    # По номерам, а не по возрасту файлов: очередь сверки читается по логу,
-    # и ручная правка какого-нибудь куска не тасует её.
-    todo.sort()
-
-    # Готовность считается заранее: сколько осталось, видно первой строкой
-    # этапа, а не выясняется по ходу. Куски, чьи отпечатки сошлись, в
-    # очередь не попадают вовсе.
-    # Строки имён — по оригиналам куска, как и прочие строки справочника.
     name_rows = [r for r in ref_rows if r[2:3] and r[2] in ("CHARACTERS", "NAMES")]
+    checked = _verification_state(chunk_files(lpath(work, "vf", to)), full) if not only else {}
 
-    def remark_of(idx, notes_txt, ids_):
-        """Замечания редактора плюс находки конвейера по именам куска:
-        (текст для отпечатка, текст для запроса, претензии, блоки)."""
-        gaps = name_gaps(name_rows, {i: orig[i] for i in ids_ if i in orig}, cur, to)
-        raw, shown, claims = claims_text(notes_txt, gaps, ids_)
-        must_ = sorted({c.split("#")[0] for c in claims}, key=_id_key)
-        return raw, shown, claims, must_
+    def prepare(idx, ids, notes):
+        gaps = name_gaps(name_rows, {i: orig[i] for i in ids}, cur, to)
+        remark, shown, claims = claims_text(notes, gaps, ids)
+        key = None if full else idx
+        mark = fingerprint(remark)
+        if all((key, i, mark, fingerprint(cur[i])) in checked for i in ids):
+            return None
+        return remark, shown, claims
 
-    pend = []
-    for idx, ep in todo:
-        d = json.load(open(ep, encoding="utf-8"))
-        remark = (d.get("notes") or "").strip()
-        if not has_notes(remark):
-            if not full:
-                continue
-            remark = ""
-        ids_ = [i for i in orig if i in remark and i in cur]
-        if full:
-            ids_ = [b["id"] for b in ((by_index.get(idx) or {}).get("blocks")
-                                      or []) if b["id"] in cur]
-        if not ids_:
-            continue
-        remark = remark_of(idx, remark, ids_)[0]
-        op = f'{lpath(work, "vf", to)}/{idx:04d}.json'
-        if os.path.exists(op) and not only:
-            old = json.load(open(op, encoding="utf-8"))
-            if old.get("remark") == fingerprint(remark) and all(
-                    old.get("src", {}).get(i) == fingerprint(cur[i])
-                    for i in ids_):
-                skipped += 1
-                continue
-        pend.append((idx, ep))
-    todo = pend
+    todo = []
+    for item in _verify_inputs(work, by_index, orig, cur, to, full, only):
+        if prepare(*item) is None:
+            skipped += 1
+        else:
+            todo.append(item)
     if todo or skipped:
         log("  " + T("vf_todo", len(todo), skipped))
 
@@ -2499,33 +2535,14 @@ def verify(work, chunks, agent, system, task, retries, log, only=None,
         nonlocal done, skipped, added, fixed
         if STOP.is_set():
             return
-        idx, ep = item
-        remark = (json.load(open(ep, encoding="utf-8")).get("notes") or "").strip()
-        if not has_notes(remark):
-            if not full:
-                return
-            remark = ""
-        # Адреса блоков — прямо из текста замечания: редактор помечает их
-        # идентификаторами. Замечание без адреса сверять не по чему — оно
-        # остаётся человеку, как и раньше.
+        idx, ids, notes = item
         out_path = f'{lpath(work, "vf", to)}/{idx:04d}.json'
         with lock:
-            ids = sorted((i for i in orig if i in remark and i in cur), key=_id_key)
-            if full:
-                blocks = (by_index.get(idx) or {}).get("blocks") or []
-                ids = sorted((b["id"] for b in blocks if b["id"] in cur),
-                             key=_id_key)
-            if not ids:
+            prepared = prepare(idx, ids, notes)
+            if prepared is None:
+                skipped += 1
                 return
-            remark, shown, claims, must = remark_of(idx, remark, ids)
-            # Сверка сделана по замечанию и по тексту; изменилось любое — снова.
-            if os.path.exists(out_path) and not only:
-                old = json.load(open(out_path, encoding="utf-8"))
-                if old.get("remark") == fingerprint(remark) and all(
-                        old.get("src", {}).get(i) == fingerprint(cur[i])
-                        for i in ids):
-                    skipped += 1
-                    return
+            remark, shown, claims = prepared
             snap = {i: cur[i] for i in ids}
         who = ((by_index.get(idx) or {}).get("label") or "—")[:24]
         row = _edit_row(agent, [f for f in _backups(fallback) if f is not agent],

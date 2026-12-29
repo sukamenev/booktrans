@@ -242,6 +242,47 @@ def main():
     P.verify(d, chunks2, Tally(), "", "задание", 1, lambda *a, **k: None)
     ok("очередь по номерам при перепутанных возрастах",
        order == [["s01"], ["s02"]], order)
+
+    # После смены нарезки замечания остаются в прежних файлах редактора.
+    requests = []
+
+    class Sweep(Judge):
+        def run(self, system, user):
+            requests.append((_re.findall(r"### (s\d+\.b\d+)", user),
+                             _re.findall(r"Сомнение в блоке (s\d+\.b\d+)", user),
+                             "уточнить." in user))
+            return super().run(system, user)
+
+    def sweep(chunks, **kw):
+        requests.clear()
+        P.verify(d, chunks, Sweep(), "", "задание", 1, lambda *a, **k: None, full=True, **kw)
+        return sorted(requests)
+
+    both = chunks2[0]["blocks"] + chunks2[1]["blocks"]
+    merged = [dict(chunks2[0], blocks=both)]
+    ids = [b["id"] for b in both]
+    got = sweep(merged, only=[1])
+    ok("при объединении остаются оба замечания", got == [(ids, ids, False)], got)
+    _sh.rmtree(f"{d}/vf")
+    os.remove(f"{d}/ed/0002.json")
+    P._save(f"{d}/ed/0001.json", dict(index=1, blocks=ids, edits={},
+            notes="\n".join(f"Сомнение в блоке {i}: сверить." for i in ids)))
+    got = sweep(chunks2, jobs=2)
+    ok("после разделения у каждой пары своё замечание",
+       got == [([i], [i], False) for i in ids], got)
+    ok("повтор после разделения не нужен", not sweep(chunks2))
+    got = sweep(chunks2, only=[2])
+    ok("явно выбран второй новый кусок", got == [(ids[1:], ids[1:], False)], got)
+    _sh.rmtree(f"{d}/vf")
+    sweep(merged)
+    ok("сверенный целиком кусок после разделения готов", not sweep(chunks2))
+    P._save(f"{d}/ed/0002.json", dict(index=2, blocks=ids[1:], edits={},
+                                     notes=f"Сомнение в блоке {ids[1]}: уточнить."))
+    sweep(chunks2, only=[2])
+    sweep(chunks2, only=[1])
+    ok("перезапись первого не отменяет сверку второго", not sweep(chunks2))
+    got = sweep(merged, only=[1])
+    ok("старое замечание второго блока не возвращается", got == [(ids, ids, True)], got)
     _sh.rmtree(d, ignore_errors=True)
 
     # Полнотекстовый прочёс: вердикты обязательны только по замечаниям,
