@@ -192,7 +192,7 @@ def make_chunks(blocks, target=TARGET_WORDS):
     for b in blocks:
         if b.get("index"):
             continue                  # свой проход; номера кусков прозы не сдвигаются
-        if b["kind"] == "title" and any(x["kind"] == "p" for x in cur):
+        if b["kind"] == "title" and any(x["kind"] in ("p", "verse") for x in cur):
             sections.append(cur)
             cur = []
         cur.append(b)

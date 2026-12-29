@@ -51,6 +51,11 @@ def main():
     chunk3 = [{"id": "s40.b0001", "kind": "verse", "text": f"<i>{line}</i>"}]
     ok("курсив не рвёт совпадение", bool(P.verse_canon(state, chunk3)))
 
+    def section(title, count, kind="verse", words=6):
+        head = dict(id=title, kind="title", text=title)
+        return [head] + [dict(id=f"{title}.{i}", kind=kind, text="word " * words)
+                         for i in range(count)]
+
     # Даже короткие строки распределяем по кускам без одинокого хвоста.
     with patch.multiple(P, MAX_VERSE=24, MAX_BLOCKS=70, VERSE_GROUP=4, MAX_WORDS=1.4):
         for kind, count, expected in (("verse", 24, [24]), ("verse", 25, [16, 9]),
@@ -60,6 +65,24 @@ def main():
             sizes = [len(part) for part in parts]
             ok(f"нарезка {kind}, блоков {count}",
                sizes == expected and [b for part in parts for b in part] == blocks, sizes)
+
+        short, other = section("Poem", 4), section("Next", 4)
+        prose = section("Chapter", 20, "p", 16)
+        chunks = P.make_chunks(short + prose + other, 800)
+        labels = [c["label"] for c in chunks]
+        ok("стихи и проза под своими заголовками",
+           labels == ["Poem", "Chapter", "Next"]
+           and [c["blocks"] for c in chunks] == [short, prose, other], labels)
+
+        first, second = section("First", 36), section("Second", 36)
+        parts = [c["blocks"] for c in P.make_chunks(first + second, 800)]
+        ok("крупные стихотворные главы не смешиваются",
+           [b for part in parts for b in part] == first + second
+           and any(part[:2] == second[:2] for part in parts))
+
+        small = short + other
+        ok("короткие стихотворения остаются вместе",
+           [c["blocks"] for c in P.make_chunks(small, 800)] == [small])
 
     print(f"\nслучаев: {seen}   с расхождениями: {bad}")
     return 1 if bad else 0
