@@ -265,6 +265,21 @@ def main():
     ok("при объединении остаются оба замечания", got == [(ids, ids, False)], got)
     _sh.rmtree(f"{d}/vf")
     os.remove(f"{d}/ed/0002.json")
+    # После сверки AB без замечаний редактор добавил одно. При разделении
+    # сверяем A вручную. Готовность B зависит от адресата замечания.
+    for expected, target in enumerate(ids, 1):
+        P._save(f"{d}/ed/0001.json", dict(blocks=ids, edits={}))
+        sweep(merged, only=[1])
+        P._save(f"{d}/ed/0001.json", dict(blocks=ids, edits={},
+                notes=f"Сомнение в блоке {target}: уточнить."))
+        gaps = P.pass_gaps(d, chunks2)
+        ok(f"без сверки только кусок {expected}", gaps == [("vf", 1, 2, [expected])], gaps)
+        sweep(chunks2, only=[1])
+        got = sweep(chunks2)
+        want = [([target], [target], True)] if target == ids[1] else []
+        ok(f"после пересверки A замечание к {target}", got == want, got)
+        _sh.rmtree(f"{d}/vf")
+
     P._save(f"{d}/ed/0001.json", dict(index=1, blocks=ids, edits={},
             notes="\n".join(f"Сомнение в блоке {i}: сверить." for i in ids)))
     got = sweep(chunks2, jobs=2)
@@ -283,6 +298,7 @@ def main():
     ok("перезапись первого не отменяет сверку второго", not sweep(chunks2))
     got = sweep(merged, only=[1])
     ok("старое замечание второго блока не возвращается", got == [(ids, ids, True)], got)
+    ok("после объединения отдельная сверка B по-прежнему годится", not sweep(chunks2[1:]))
     _sh.rmtree(d, ignore_errors=True)
 
     # A / B / C → AB / C. В файле №2 лежит сноска к B, а записать надо C.
@@ -317,9 +333,30 @@ def main():
         check_parts(joined, Judge(), only=[1])
         notes = P.all_notes(work, note_order)
         ok("пересверка AB снимает только сноску B", list(notes) == ["s01.b0003"], notes)
+        with open(f"{work}/vf/0002.json", encoding="utf-8") as stream:
+            src = json.load(stream)["src"]
+        ok("вместе со сноской B снят её отпечаток, C сохранён", set(src) == {"s01.b0003"}, src)
         ok("сверку C повторять не нужно", check_parts(joined, Judge())[:2] == (0, 2))
         check_parts(joined, Judge(), only=[2])
         ok("пересверка C снимает его сноску", not P.all_notes(work, note_order))
+
+        # Отпечаток B в AB не должен пережить смену перевода в другом файле.
+        for text, agent in (("другой перевод", Judge()), ("term 2", Annotator())):
+            P._save(f"{work}/tr/0002.json", dict(tr={"s01.b0002": text}))
+            result = check_parts(parts, agent)
+            ok(f"после смены перевода B сверяется только B ({text})", result[:2] == (1, 2), result)
+        ok("при возврате перевода B сноска восстановлена",
+           list(P.all_notes(work, note_order)) == ["s01.b0002"])
+
+        # Текст тот же, но по новому замечанию у B появилась сноска.
+        check_parts(joined, Judge(), only=[1])
+        editor = f"{work}/ed/0002.json"
+        P._save(editor, dict(blocks=["s01.b0002"], edits={}, notes="s01.b0002: уточнить факт"))
+        check_parts(parts[:2], Annotator(), only=[2])
+        P._save(editor, dict(blocks=["s01.b0002"], edits={}))
+        result = check_parts(parts[:2], Judge())
+        ok("снятое замечание B требует пересмотра сноски",
+           result[:2] == (1, 1) and not P.all_notes(work, note_order), result)
 
         # У разных замечаний к одному блоку могут быть разные вердикты.
         for i in (1, 2):

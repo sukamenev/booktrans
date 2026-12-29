@@ -1187,7 +1187,7 @@ def chunk_files(d):
     return [(n, p) for _, n, p in sorted(out, key=lambda x: x[0])]
 
 
-def _save(path, obj, keep=True, stamp=True, owners=None, replace_notes=None):
+def _save(path, obj, keep=True, stamp=True, owners=None, replace_notes=None, remark=None):
     """Записать файл куска целиком или никак.
 
     При `--jobs > 1` соседний поток читает хвост предыдущего куска ровно
@@ -1217,6 +1217,13 @@ def _save(path, obj, keep=True, stamp=True, owners=None, replace_notes=None):
         if replace_notes is not None:
             kept = [n for n in was.get("footnotes") or [] if n["block"] not in replace_notes]
             obj["footnotes"] = kept + (obj.get("footnotes") or [])
+        if remark is not None and obj["remark"] != was.get("remark"):
+            # Общий отпечаток замечаний сменился. Из сверки без замечаний
+            # можно перенести блоки, к которым и сейчас нет вопросов.
+            if was.get("remark") == fingerprint(""):
+                was["src"] = {i: fp for i, fp in (was.get("src") or {}).items() if i not in remark}
+            else:
+                was.pop("src", None)
         for k in BY_BLOCK:
             if isinstance(was.get(k), dict) and isinstance(obj.get(k), dict):
                 if k == "edits":
@@ -2494,8 +2501,12 @@ def _verify_checker(work, orig, cur, to, full, files):
         gaps = name_gaps(name_rows, {i: orig[i] for i in ids}, cur, to)
         remark, shown, claims = claims_text(notes, gaps, ids)
         key = None if full else idx
-        mark = fingerprint(remark)
-        if all((key, i, mark, fingerprint(cur[i])) in checked for i in ids):
+        marks = {fingerprint(remark)}
+        # После разделения все замечания могут относиться к соседнему куску.
+        if full and not claims:
+            marks.add(fingerprint(""))
+        if all(any((key, i, mark, fingerprint(cur[i])) in checked for mark in marks)
+               for i in ids):
             return None
         return remark, shown, claims
 
@@ -2557,14 +2568,17 @@ def verify(work, chunks, agent, system, task, retries, log, only=None,
     if todo or skipped:
         log("  " + T("vf_todo", len(todo), skipped))
 
-    # Только полный прочёс заменяет все сноски блока. При узкой сверке
+    # Только полный прочёс заменяет результат по всему блоку. При узкой сверке
     # в других файлах могут лежать ответы на другие замечания к нему.
-    note_files = collections.defaultdict(set)
+    result_files = collections.defaultdict(set)
     if full and todo:
         for _, path in files:
             with open(path, encoding="utf-8") as stream:
-                for note in json.load(stream).get("footnotes") or []:
-                    note_files[note["block"]].add(path)
+                data = json.load(stream)
+                for i in data.get("src") or {}:
+                    result_files[i].add(path)
+                for note in data.get("footnotes") or []:
+                    result_files[note["block"]].add(path)
 
     def one(item):
         nonlocal done, skipped, added, fixed
@@ -2650,14 +2664,25 @@ def verify(work, chunks, agent, system, task, retries, log, only=None,
         cost = f", ${meta['cost_usd']:.2f}" if meta.get("cost_usd") else ""
         counts = collections.Counter(k for k, _ in verdicts.values())
         with lock:
-            _save(out_path, out, replace_notes=want if full else None)
-            # Пересверка снимает прежние сноски этих блоков и в других
-            # файлах. При --jobs соседний поток может писать в тот же файл.
-            paths = {p for i in ids for p in note_files.get(i, ()) if p != out_path}
+            _save(out_path, out, replace_notes=want if full else None, remark=remark)
+            # При смене текста или сноски старая сверка блока уже не годится,
+            # даже если потом вернут прежний перевод или замечание.
+            annotated = {n["block"] for n in notes_}
+            paths = {p for i in ids for p in result_files.get(i, ()) if p != out_path}
             for path in paths:
+                # При --jobs сосед мог обновить файл.
                 with open(path, encoding="utf-8") as stream:
                     old = json.load(stream)
-                old["footnotes"] = [n for n in old["footnotes"] if n["block"] not in want]
+                src = old.get("src") or {}
+                footnotes = old.get("footnotes") or []
+                removed = {n["block"] for n in footnotes} & want
+                stale = {i for i in want.intersection(src)
+                         if i in annotated or src[i] != out["src"][i]}
+                if not removed and not stale:
+                    continue
+                for i in removed | stale:
+                    src.pop(i, None)
+                old["footnotes"] = [n for n in footnotes if n["block"] not in want]
                 old.setdefault("saved", os.path.getmtime(path))
                 _save(path, old, keep=False, stamp=False)
             # Дальше по книге сверка идёт уже по исправленному тексту.
