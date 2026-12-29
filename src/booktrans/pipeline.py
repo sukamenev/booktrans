@@ -1187,7 +1187,7 @@ def chunk_files(d):
     return [(n, p) for _, n, p in sorted(out, key=lambda x: x[0])]
 
 
-def _save(path, obj, keep=True, stamp=True, owners=None):
+def _save(path, obj, keep=True, stamp=True, owners=None, replace_notes=None):
     """Записать файл куска целиком или никак.
 
     При `--jobs > 1` соседний поток читает хвост предыдущего куска ровно
@@ -1213,8 +1213,9 @@ def _save(path, obj, keep=True, stamp=True, owners=None):
             for bid in stale:
                 del was["tr"][bid]
                 (was.get("src") or {}).pop(bid, None)
-            replaced = stale | obj["tr"].keys()
-            kept = [n for n in was.get("footnotes") or [] if n["block"] not in replaced]
+            replace_notes = stale | obj["tr"].keys()
+        if replace_notes is not None:
+            kept = [n for n in was.get("footnotes") or [] if n["block"] not in replace_notes]
             obj["footnotes"] = kept + (obj.get("footnotes") or [])
         for k in BY_BLOCK:
             if isinstance(was.get(k), dict) and isinstance(obj.get(k), dict):
@@ -2545,8 +2546,8 @@ def verify(work, chunks, agent, system, task, retries, log, only=None,
     lock = threading.Lock()
     pair_tpl = lang.prompt("verify_pair")[0]
 
-    files = [] if only else chunk_files(lpath(work, "vf", to))
-    prepare, ref_rows = _verify_checker(work, orig, cur, to, full, files)
+    files = chunk_files(lpath(work, "vf", to))
+    prepare, ref_rows = _verify_checker(work, orig, cur, to, full, [] if only else files)
     todo = []
     for item in _verify_inputs(work, by_index, orig, cur, to, full, only):
         if prepare(*item) is None:
@@ -2555,6 +2556,15 @@ def verify(work, chunks, agent, system, task, retries, log, only=None,
             todo.append(item)
     if todo or skipped:
         log("  " + T("vf_todo", len(todo), skipped))
+
+    # Только полный прочёс заменяет все сноски блока. При узкой сверке
+    # в других файлах могут лежать ответы на другие замечания к нему.
+    note_files = collections.defaultdict(set)
+    if full and todo:
+        for _, path in files:
+            with open(path, encoding="utf-8") as stream:
+                for note in json.load(stream).get("footnotes") or []:
+                    note_files[note["block"]].add(path)
 
     def one(item):
         nonlocal done, skipped, added, fixed
@@ -2637,10 +2647,19 @@ def verify(work, chunks, agent, system, task, retries, log, only=None,
                "notes": "\n".join(lines),
                "footnotes": notes_,
                "edits": {i: {"old": snap[i], "new": v} for i, v in fixes.items()}}
-        _save(out_path, out)
         cost = f", ${meta['cost_usd']:.2f}" if meta.get("cost_usd") else ""
         counts = collections.Counter(k for k, _ in verdicts.values())
         with lock:
+            _save(out_path, out, replace_notes=want if full else None)
+            # Пересверка снимает прежние сноски этих блоков и в других
+            # файлах. При --jobs соседний поток может писать в тот же файл.
+            paths = {p for i in ids for p in note_files.get(i, ()) if p != out_path}
+            for path in paths:
+                with open(path, encoding="utf-8") as stream:
+                    old = json.load(stream)
+                old["footnotes"] = [n for n in old["footnotes"] if n["block"] not in want]
+                old.setdefault("saved", os.path.getmtime(path))
+                _save(path, old, keep=False, stamp=False)
             # Дальше по книге сверка идёт уже по исправленному тексту.
             cur.update(fixes)
             done += 1

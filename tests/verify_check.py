@@ -285,6 +285,50 @@ def main():
     ok("старое замечание второго блока не возвращается", got == [(ids, ids, True)], got)
     _sh.rmtree(d, ignore_errors=True)
 
+    # A / B / C → AB / C. В файле №2 лежит сноска к B, а записать надо C.
+    note_order = {"s01.b0002": 1, "s01.b0003": 2}
+
+    class Annotator(Judge):
+        def run(self, system, user):
+            out = "".join(f"[[[VERDICT {bid} author]]]\nОшибка автора.\n"
+                          f"[[[NOTE {bid} fact]]]\nTERM: term {i}\nTEXT: Пояснение {i}.\n"
+                          for i, bid in enumerate(note_order, 2) if bid in user)
+            return out or "None", {"model": self.model, "cost_usd": 0}
+
+    with tempfile.TemporaryDirectory() as work:
+        parts = []
+        for i in (1, 2, 3):
+            bid = f"s01.b{i:04d}"
+            parts.append(dict(index=i, blocks=[dict(id=bid, kind="p", text=f"Item {i}")]))
+            P._save(f"{work}/tr/{i:04d}.json", dict(tr={bid: f"term {i}"}))
+            P._save(f"{work}/ed/{i:04d}.json", dict(blocks=[bid], edits={}))
+        joined = [dict(index=1, blocks=parts[0]["blocks"] + parts[1]["blocks"]),
+                  dict(parts[2], index=2)]
+
+        def check_parts(chunks, agent, full=True, **kw):
+            return P.verify(work, chunks, agent, "", "", 1, lambda *a, **k: None, full=full, **kw)
+
+        check_parts(parts, Annotator(), only=[1, 2])
+        result = check_parts(joined, Annotator())
+        notes = P.all_notes(work, note_order)
+        ok("сверен только C, сноски B и C на месте",
+           result[:2] == (1, 1) and set(notes) == set(note_order), (result, notes))
+        check_parts(parts, Annotator(), only=[2])
+        check_parts(joined, Judge(), only=[1])
+        notes = P.all_notes(work, note_order)
+        ok("пересверка AB снимает только сноску B", list(notes) == ["s01.b0003"], notes)
+        ok("сверку C повторять не нужно", check_parts(joined, Judge())[:2] == (0, 2))
+        check_parts(joined, Judge(), only=[2])
+        ok("пересверка C снимает его сноску", not P.all_notes(work, note_order))
+
+        # У разных замечаний к одному блоку могут быть разные вердикты.
+        for i in (1, 2):
+            P._save(f"{work}/ed/{i:04d}.json", dict(edits={}, notes=f"s01.b0002: вопрос {i}"))
+        check_parts(joined, Annotator(), full=False, only=[1])
+        check_parts(joined, Judge(), full=False, only=[2])
+        ok("узкая сверка не снимает сноску по другому замечанию",
+           list(P.all_notes(work, note_order)) == ["s01.b0002"])
+
     # Полнотекстовый прочёс: вердикты обязательны только по замечаниям,
     # молчание по остальным парам — норма, находка идёт тем же форматом.
     sweep = WANT | {"s40.b0001", "s40.b0002", "s40.b0003"}
