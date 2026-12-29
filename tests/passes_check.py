@@ -39,9 +39,25 @@ def main():
         def put(sub, i, **extra):
             d = f"{work}/ru/{sub}"
             os.makedirs(d, exist_ok=True)
-            json.dump({"index": i, **extra}, open(f"{d}/{i:04d}.json", "w"))
-        for i in (1, 2, 3):
-            put("tr", i)
+            with open(f"{d}/{i:04d}.json", "w", encoding="utf-8") as stream:
+                json.dump({"index": i, **extra}, stream)
+
+        ok("перевод ещё не начат", P.pass_gaps(work, chunks, "ru") == [])
+        blocks = [c["blocks"][0] for c in chunks]
+        a, b, c = [block["id"] for block in blocks]
+        put("tr", 1, saved=2, tr={a: "A", b: "B"},
+            src={block["id"]: P.fingerprint(block["text"]) for block in blocks[:2]})
+        gaps = P.pass_gaps(work, chunks[:2], "ru")
+        ok("оба куска готовы после разделения", gaps == [], gaps)
+        gaps = P.pass_gaps(work, [dict(index=1, blocks=blocks)], "ru")
+        ok("после объединения не хватает блока", gaps == [("tr", 0, 1, [1])], gaps)
+        changed = dict(chunks[0], blocks=[dict(blocks[0], text="Updated.")])
+        gaps = P.pass_gaps(work, [changed, chunks[1], dropped], "ru")
+        ok("изменился оригинал при прежнем ID", gaps == [("tr", 1, 2, [1])], gaps)
+
+        # Более старый файл с большим номером не отменяет свежий перевод.
+        put("tr", 2, saved=1, tr={b: "Old"}, src={b: P.fingerprint("Old.")})
+        put("tr", 3, tr={c: "C"})  # старый перевод без отпечатков
         ok("без правки вовсе — не недоделка", P.pass_gaps(work, chunks, "ru") == [])
         put("ed", 1)
         put("ed", 2, stopped_at="s1.b0005")

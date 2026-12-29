@@ -1064,6 +1064,28 @@ def chunk_ranges(idx):
     return ",".join(out)
 
 
+def _translation_state(files, owners=None):
+    """Отпечатки оригинала по последнему переводу каждого блока."""
+    have, old = {}, False
+    for _, path in files:
+        with open(path, encoding="utf-8") as stream:
+            x = json.load(stream)
+        fp = x.get("src") or {}
+        old = old or not fp
+        have.update({k: fp.get(k) for k in x["tr"]})
+        if owners is not None:
+            owners.update(dict.fromkeys(x["tr"], path))
+    return have, old
+
+
+def _translated(c, have):
+    # Готовность считаем по блокам: между запусками нарезка могла измениться.
+    # У старых переводов нет отпечатка, им верим на слово.
+    return all(b["id"] in have
+               and have[b["id"]] in (None, fingerprint(b["text"]))
+               for b in translatable(c["blocks"]))
+
+
 def pass_gaps(work, chunks, to=""):
     """Проходы, начатые и не доведённые до конца: [(проход, сделано, всего,
     номера кусков без результата)]. Кусок без файла правки не правлен —
@@ -1072,14 +1094,20 @@ def pass_gaps(work, chunks, to=""):
     начинался: книгу правят не всегда, и это не недоделка."""
     # Кусок без единого блока для модели — выброшенный указатель, список
     # литературы как есть — проходам не нужен, и его отсутствие не недоделка.
-    out, want = [], [c["index"] for c in chunks if translatable(c["blocks"])]
-    for sub in ("tr", "ed", "vf"):
+    out, want = [], [c for c in chunks if translatable(c["blocks"])]
+    files = chunk_files(lpath(work, "tr", to))
+    if files:
+        have, _ = _translation_state(files)
+        missing = [c["index"] for c in want if not _translated(c, have)]
+        if missing:
+            out.append(("tr", len(want) - len(missing), len(want), missing))
+    for sub in ("ed", "vf"):
         done = set()
         for _, p in chunk_files(lpath(work, sub, to)):
             x = json.load(open(p, encoding="utf-8"))
             if not (sub == "ed" and x.get("stopped_at")):
                 done.add(int(x.get("index") or os.path.basename(p)[:4]))
-        missing = [i for i in want if i not in done]
+        missing = [c["index"] for c in want if c["index"] not in done]
         if done and missing:
             out.append((sub, len(want) - len(missing), len(want), missing))
     return out
@@ -1494,16 +1522,8 @@ def translate(work, chunks, agent, system, task, retries, log, only=None,
     os.makedirs(lpath(work, "tr", to), exist_ok=True)
     sp = lpath(work, "state.json", to)
     state = json.load(open(sp, encoding="utf-8")) if os.path.exists(sp) else {"sum": {}, "terms": {}}
-    # готовность считаем по блокам, а не по именам файлов: если нарезка
-    # изменилась, старый файл покроет не те блоки и оставит дыру
-    have, old = {}, False
     owners = {}
-    for _, p_ in chunk_files(lpath(work, "tr", to)):
-        x = json.load(open(p_, encoding="utf-8"))
-        fp = x.get("src") or {}
-        old = old or not fp
-        have.update({k: fp.get(k) for k in x["tr"]})
-        owners.update(dict.fromkeys(x["tr"], p_))
+    have, old = _translation_state(chunk_files(lpath(work, "tr", to)), owners)
     if old:
         log("  " + T("no_fingerprint"))
 
@@ -1514,24 +1534,17 @@ def translate(work, chunks, agent, system, task, retries, log, only=None,
     ref_rows = split_ref(open(rp, encoding="utf-8").read())[1] \
         if os.path.exists(rp) else []
 
-    # Готово — это когда и блок тот же, и текст в нём тот же. Отпечатка
-    # нет только у файлов от прежних версий: там верим на слово.
-    def translated(c):
-        return all(b["id"] in have
-                   and have[b["id"]] in (None, fingerprint(b["text"]))
-                   for b in translatable(c["blocks"]))
-
     done = skipped = 0
     refused, halted = [0], False
     if not only and chunks:
-        left = sum(1 for c in chunks if not translated(c))
+        left = sum(1 for c in chunks if not _translated(c, have))
         log("  " + T("tr_todo", left, len(chunks) - left))
     for i, c in enumerate(chunks):
         idx = c["index"]
         if only and idx not in only:
             continue
         out_path = f'{lpath(work, "tr", to)}/{idx:04d}.json'
-        if not only and translated(c):
+        if not only and _translated(c, have):
             skipped += 1
             continue
         summary = condense(state, idx, agent, retries, log, fallback)
