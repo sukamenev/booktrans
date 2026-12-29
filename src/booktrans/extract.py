@@ -866,7 +866,7 @@ def _flow_elements(root, index_roles):
     yield from visit(root)
 
 
-def _doc_blocks(root, styles, get_image, stats, index_roles=None):
+def _doc_blocks(root, styles, get_image, stats, index_roles=None, *, mark_auto_verse=False):
     """Блоки одного документа html или xhtml.
 
     Epub — это zip из таких документов, отдельный html — один такой
@@ -1045,7 +1045,7 @@ def _doc_blocks(root, styles, get_image, stats, index_roles=None):
         else:
             kind = "p"
         if kind == "p" and poems.get(source) and not _only_cite(el):
-            kind = "verse"
+            kind = "auto_verse" if mark_auto_verse else "verse"
         got.append((kind, text, links, ""))
     keep, moved = [], {}
     for i, (k, t, l, nid_, *sp) in enumerate(got):
@@ -1181,13 +1181,15 @@ def _epub(path, styles=None, encoding=None, ask=None):
         # целые абзацы и ссылки, которые иначе попадут в книгу отдельно.
         _drop_hidden(root)
         roles = indexing.doc_roles(root)
-        got, anchors = _doc_blocks(root, styles, get_image, stats, roles)
-        plain = " ".join(_bare(x[1]) for x in got if x[0] in ("p", "title")).strip()
+        # Для фильтров страницы автоматически распознанные стихи остаются
+        # абзацами, иначе смена роли может удалить уже доступную навигацию.
+        got, anchors = _doc_blocks(root, styles, get_image, stats, roles, mark_auto_verse=True)
+        plain = " ".join(_bare(x[1]) for x in got if x[0] in ("p", "auto_verse", "title")).strip()
         # Оглавление не всегда подписано словом «Contents»: бывает страница
         # сразу из «Chapter 1… Chapter 16». Примета — почти все блоки
         # короткие и ведут в другие файлы книги. На живой книге такие
         # «главы без содержания» уходили в перевод заголовками.
-        texty = [x for x in got if x[0] in ("p", "title", "subtitle")]
+        texty = [x for x in got if x[0] in ("p", "auto_verse", "title", "subtitle")]
         linked = [x for x in texty
                   if any(not l.startswith("#") for l in (x[2] or ()))]
         # Второй вид той же страницы: карта стилей превращает строки
@@ -1200,7 +1202,7 @@ def _epub(path, styles=None, encoding=None, ask=None):
             and (len(linked) >= len(texty) * 0.8 or heads_only)
             and all(len(_bare(x[1])) <= 60 for x in texty))
         # Только на отсеянных страницах проверяем, есть ли стихи вне навигации.
-        recover = (not plain or junk) and any(x[0] == "verse" for x in got)
+        recover = (not plain or junk) and any(x[0] in ("verse", "auto_verse") for x in got)
         if recover:
             navs = [el for el in root.iter() if el.tag in ("nav", XH + "nav")]
             if navs:
@@ -1240,6 +1242,8 @@ def _epub(path, styles=None, encoding=None, ask=None):
             at.setdefault(i, []).append(a)
         doc_blocks = []
         for i, (kind, text, lnk, note_id, *sp) in enumerate(got):
+            if kind == "auto_verse":
+                kind = "verse"
             n += 1
             blk = {"id": f"s{sec:02d}.b{n:04d}", "kind": kind, "text": text}
             if lnk:

@@ -492,6 +492,20 @@ class FlowCheck(unittest.TestCase):
         body = '<p>Intro</p>' + nav + '<p class="line">Line</p>'
         blocks = self.read_synthetic('epub', body, {'p|line': 'verse'})
         self.assertEqual([b['text'] for b in blocks], ['Intro', 'Contents', '42', 'Line'])
+        # При восстановлении отсеянной страницы оставляем только стих.
+        blocks = self.read_synthetic('epub', nav + '<p epub:type="z3998:poem">Line</p>')
+        self.assertEqual([(b['kind'], b['text']) for b in blocks], [('verse', 'Line')])
+
+    def test_auto_verse_keeps_navigation(self):
+        line = '<p id="line" epub:type="z3998:poem"><a href="#toc">Line</a></p>'
+        for heading, count in [('Contents', 1), ('Part', 5)]:
+            with self.subTest(heading=heading):
+                heads = f'<h2><a href="#line">{heading}</a></h2>' * count
+                blocks = self.read_synthetic('epub', line + f'<nav id="toc">{heads}</nav>')
+                self.assertEqual(len(blocks), count + 1)
+                self.assertEqual(blocks[0]['links'], ['#s01.b0002'])
+                self.assertEqual(blocks[1]['links'], ['#s01.b0001'])
+                self.assertEqual(blocks[0]['kind'], 'verse')
 
     def test_svg_cover(self):
         cover = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1">'
