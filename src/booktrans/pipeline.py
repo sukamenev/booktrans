@@ -1572,7 +1572,8 @@ def _regrow(agent, system, task, blocks, res, retries, log, fallback=None):
            and not LOSS_LOW <= off(i, v) <= LOSS_HIGH]
     if not bad:
         return res, 0
-    body = "\n\n".join(f"[[[P {i}]]]\n{src[i]}" for i in bad)
+    marks = {b["id"]: MARK.get(b["kind"], "P") for b in blocks}
+    body = "\n\n".join(f"[[[{marks[i]} {i}]]]\n{src[i]}" for i in bad)
     prompt = (task + "\n\n---\n\nЭти абзацы уже переводились, и перевод вышел "
               "заметно короче или длиннее оригинала: часть текста потерялась "
               "или попала чужая. Переведи их заново, целиком, ничего не "
@@ -1637,7 +1638,7 @@ def translate(work, chunks, agent, system, task, retries, log, only=None,
         canon = verse_canon(state, c["blocks"])
         if canon:
             prompt += ("\n\n---\n\n" + lang.prompt("verse_canon")[0] + "\n\n"
-                       + "\n\n".join(f"[[[P {k}]]]\n{v}" for k, v in canon.items()))
+                       + "\n\n".join(f"[[[V {k}]]]\n{v}" for k, v in canon.items()))
         open(mkparent(f'{lpath(work, "prompts", to)}/{idx:04d}.txt'), "w",
              encoding="utf-8").write(prompt)
 

@@ -105,6 +105,18 @@ class Breaks(unittest.TestCase):
         self.assertEqual(result, {"b1": "A<br>B", "b2": "Y<br>" + "Z" * 80})
         self.assertEqual(count, 1)
 
+    def test_regrow_markers(self):
+        verse, prose, table = "Line<br>" + "A" * 70, "C" * 70, "Cell | " + "B" * 70
+        blocks = [dict(id="v", kind="verse", text=verse), dict(id="p", kind="p", text=prose),
+                  dict(id="t", kind="table", text=table), dict(id="ok", kind="p", text="Keep")]
+        # Переспрос идёт в порядке ответа, который отличается от порядка оригинала.
+        draft = {"t": "X | Y", "ok": "Keep", "v": "X<br>Y", "p": "Z"}
+        expected = f"[[[T t]]]\n{table}\n\n[[[V v]]]\n{verse}\n\n[[[P p]]]\n{prose}"
+        stub = agent(expected)
+        P._regrow(stub, "", "", blocks, draft, 1, quiet)
+        prompt = stub.run.call_args.args[1]
+        self.assertEqual(prompt[prompt.index("[[["):], expected)
+
     def test_canon(self):
         blocks = [self.block, dict(id="s01.b0002", kind="verse", text="Fourth<br>Last")]
         state = dict(sum={}, terms={})
@@ -113,8 +125,9 @@ class Breaks(unittest.TestCase):
         stub = agent("[[[V s01.b0001]]]One<br>Two<br>Three\n[[[V s01.b0002]]]New<br>End")
         P.translate(self.work, P.make_chunks(blocks), stub, "", "", 1, quiet)
         prompt = stub.run.call_args.args[1]
+        self.assertIn("[[[V s01.b0002]]]\nFourth<br>Last", prompt)
+        self.assertIn("[[[V s01.b0002]]]\nKnown<br>End", prompt)
         self.assertNotIn("Broken", prompt)
-        self.assertIn("Known", prompt)
         self.assertEqual(P.all_translations(self.work)[0],
                          {self.bid: "One<br>Two<br>Three", "s01.b0002": "Known<br>End"})
 
