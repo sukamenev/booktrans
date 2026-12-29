@@ -4159,6 +4159,27 @@ def _sentences(text, cap):
     return out + ([cur] if cur else [])
 
 
+def _scout_text(b):
+    return TAG.sub("", BR.sub("\n", b["text"]))
+
+
+def _scout_lines(text, cap):
+    """Длинный блок с br режем по строкам, сохраняя переносы после пунктуации."""
+    data = text.encode()
+    while len(data) > cap:
+        end = data.rfind(b"\n", 0, cap) + 1
+        # Если следующую строку всё равно придётся резать, начнём её в этой части.
+        if not end or (len(data) > end + cap and data.find(b"\n", end, end + cap) < 0):
+            end = data.rfind(b" ", end, cap) + 1
+        if not end:
+            end = len(data[:cap].decode("utf-8", "ignore").encode())
+        if not end:
+            raise ValueError("scout byte limit too small for a character")
+        yield data[:end].decode()
+        data = data[end:]
+    yield data.decode()
+
+
 def scout_parts(blocks, cap=SCOUT_BYTES):
     """Части разведки и глава, внутри которой каждая начинается.
 
@@ -4166,18 +4187,20 @@ def scout_parts(blocks, cap=SCOUT_BYTES):
     байтах, и на слово их приходится от шести (английская проза) до
     тринадцати (кириллица, немецкие сложные слова, медицина). Режем в меньшую
     сторону, по границе абзаца: часть предела не превышает. Абзац длиннее
-    предела делится по концам предложений.
+    предела делится по концам предложений, а с явными переносами — по строкам.
 
     Глава нужна части, стартующей посреди главы: своего заголовка она не
     видит, а перемены в справочнике датируются главами.
     """
     parts, starts, cur, size, last_title = [], [], [], 0, ""
-    for b in (b for b in blocks if b["kind"] in ("p", "title")):
-        text = strip(b["text"])
-        pieces = [b] if len(text.encode()) + 2 <= cap else [
-            {**b, "text": t} for t in _sentences(text, cap - 2)]
+    for b in (b for b in blocks if b["kind"] in ("p", "title", "verse")):
+        text = _scout_text(b)
+        pieces = [b]
+        if len(text.encode()) + 2 > cap:
+            split = _scout_lines if BR.search(b["text"]) else _sentences
+            pieces = [{**b, "text": t} for t in split(text, cap - 2)]
         for pb in pieces:
-            n = len(strip(pb["text"]).encode()) + 2
+            n = len(_scout_text(pb).encode()) + 2
             if cur and size + n > cap:
                 parts.append(cur)
                 cur, size = [], 0
@@ -4186,7 +4209,7 @@ def scout_parts(blocks, cap=SCOUT_BYTES):
             cur.append(pb)
             size += n
         if b["kind"] == "title":
-            last_title = text
+            last_title = strip(b["text"])
     if cur:
         parts.append(cur)
     return parts, starts
@@ -4268,7 +4291,7 @@ def scout(work, blocks, agent, system, task, retries, log, to='ru',
     def _ask(i):
         nonlocal meta
         part = parts[i - 1]
-        text = "\n\n".join(strip(b["text"]) for b in part)
+        text = "\n\n".join(_scout_text(b) for b in part)
         # Имя исходного файла и метаданные книги — мощнейшие подсказки для старта.
         hint = ""
         if hints and i == 1:
