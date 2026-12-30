@@ -375,6 +375,7 @@
  "openai_model": "STOP: the openai agent needs a model — routers have no default: --model name or openai:name in a chain",
  "doc_oa_key": "OpenAI endpoint URL and key: without them there is nowhere to send requests",
  "doc_oa_key_how": "export {0}=https://…/v1 and {1}=sk-… or write them into {2} and {3}, one line each",
+ "breaks_changed": "the number of <br> tags in block {0} changed (expected {1}, got {2}). Preserve the original count",
  "notes_lost": "the text carries {0} footnote pointers [^N] but only {1} footnote blocks were parsed: every footnote is a separate block [[[NOTE block_id kind]]] with TERM: and TEXT: lines, kind is reference|fact|term|source",
  "oa_length": "the reply was cut at the output length limit ({0} tokens, finish_reason=length)",
  "oa_cut": "the answer stream ended with no finish reason after {} characters — the endpoint dropped the connection",

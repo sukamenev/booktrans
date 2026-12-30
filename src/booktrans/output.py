@@ -348,8 +348,6 @@ def write_txt(path, meta, items, notes, images, note_prefix, st=None, **kw):
             out.append("")
         elif kind == "break":
             out += ["", "* * *", ""]
-        elif kind == "verse":
-            out.append("    " + _plain(text))
         elif kind == "code":
             out += ["    " + l for l in text.splitlines()] + [""]
         elif kind == "table":
@@ -360,10 +358,10 @@ def write_txt(path, meta, items, notes, images, note_prefix, st=None, **kw):
             out.append(_plain(text))
         elif kind == "origv":
             out.append("    " + _plain(text))
-        elif kind in ("ptr", "vtr"):
+        elif kind in ("ptr", "vtr", "verse"):
             mark = " " + _note_sign(nums[bid], kw.get("separate_note_labels")) if bid in nums else ""
             body, mark = _anchored(_plain(text), bid, mark)
-            out.append("    | " + body + mark)
+            out.append(("    " if kind == "verse" else "    | ") + body + mark)
         else:
             mark = " " + _note_sign(nums[bid], kw.get("separate_note_labels")) if bid in nums else ""
             body, mark = _anchored(_plain(text), bid, mark)
@@ -585,8 +583,6 @@ def write_md(path, meta, items, notes, images, note_prefix, st=None, cover=None,
             o.append(f"![]({text})")
         elif kind == "table":
             o.append(_md_table(text, sp[0] if sp else None))
-        elif kind == "verse":
-            verse.append(at + _md_par(_md(text, links)))
         elif kind == "code":
             fence = "```" if "```" not in text else "~~~~"
             o.append(f"{fence}\n{text}\n{fence}")
@@ -598,10 +594,9 @@ def write_md(path, meta, items, notes, images, note_prefix, st=None, cover=None,
             mark = note_mark(bid)
             body, mark = _anchored(_md_par(_md(text, links)), bid, mark)
             o.append(at + "> " + body + mark)
-        elif kind == "p":
-            mark = note_mark(bid)
-            body, mark = _anchored(_md_par(_md(text, links)), bid, mark)
-            o.append(at + body + mark)
+        elif kind in ("p", "verse"):
+            body, mark = _anchored(_md_par(_md(text, links)), bid, note_mark(bid))
+            (verse if kind == "verse" else o).append(at + body + mark)
     flush()
 
     if rows:
@@ -704,8 +699,6 @@ def write_html(path, meta, items, notes, images, note_prefix, st=None, cover=Non
             o.append(f'<img{_at(bid, targets)} src="{escape(text)}" alt="">')   # картинка по сети
         elif kind == "table":
             o.append(_table_html(text, HTML_INLINE, sp[0] if sp else None).replace("<table", f"<table{_at(bid, targets)}", 1))
-        elif kind == "verse":
-            o.append(f'<p class="v"{_at(bid, targets)}>{_inline(text, HTML_INLINE, links)}</p>')
         elif kind == "code":
             o.append(f"<pre{_at(bid, targets)}>{escape(text)}</pre>")
         elif kind == "orig":
@@ -716,10 +709,11 @@ def write_html(path, meta, items, notes, images, note_prefix, st=None, cover=Non
             mark = _html_note_mark(bid, nums, kw)
             body, mark = _anchored(_inline(text, HTML_INLINE, links), bid, mark)
             o.append(f'<p class="{"tr" if kind == "ptr" else "v tr"}{_trstyle(meta)}"{_at(bid, targets)}{_lang(tl)}>{body}{mark}</p>')
-        elif kind == "p":
+        elif kind in ("p", "verse"):
             mark = _html_note_mark(bid, nums, kw)
             body, mark = _anchored(_inline(text, HTML_INLINE, links), bid, mark)
-            o.append(f"<p{_at(bid, targets)}>{body}{mark}</p>")
+            cls = ' class="v"' if kind == "verse" else ""
+            o.append(f"<p{cls}{_at(bid, targets)}>{body}{mark}</p>")
     if rows:
         o.append('<div class="notes"><h2>' + escape(st.get("notes_title", "Примечания")) + '</h2><ol>')
         o.extend(_note_list(rows, nums, kw))
@@ -840,8 +834,6 @@ def write_epub(path, meta, items, notes, images, note_prefix, st=None, cover=Non
                 o.append(f'<img{_at(bid, targets)} src="img/{escape(text)}" alt=""/>')
             elif kind == "table":
                 o.append(_table_html(text, HTML_INLINE, sp[0] if sp else None).replace("<table", f"<table{_at(bid, targets)}", 1))
-            elif kind == "verse":
-                o.append(f'<p class="v"{_at(bid, targets)}>{_inline(text, HTML_INLINE, links)}</p>')
             elif kind == "code":
                 o.append(f"<pre{_at(bid, targets)}>{escape(text)}</pre>")
             elif kind == "orig":
@@ -852,10 +844,11 @@ def write_epub(path, meta, items, notes, images, note_prefix, st=None, cover=Non
                 mark = _html_note_mark(bid, nums, kw, epub=True)
                 body, mark = _anchored(_inline(text, HTML_INLINE, links), bid, mark)
                 o.append(f'<p class="{"tr" if kind == "ptr" else "v tr"}{_trstyle(meta)}"{_at(bid, targets)}{_lang(tl)}>{body}{mark}</p>')
-            elif kind == "p":
+            elif kind in ("p", "verse"):
                 mark = _html_note_mark(bid, nums, kw, epub=True)
                 body, mark = _anchored(_inline(text, HTML_INLINE, links), bid, mark)
-                o.append(f"<p{_at(bid, targets)}>{body}{mark}</p>")
+                cls = ' class="v"' if kind == "verse" else ""
+                o.append(f"<p{cls}{_at(bid, targets)}>{body}{mark}</p>")
         files[f"ch{i:03d}.xhtml"] = xhtml("".join(o), titles[i - 1])
 
     if rows:
@@ -1410,9 +1403,6 @@ def write_tex(path, meta, items, notes, images, note_prefix, st=None, cover=None
             o.append(anchor + r"\begin{center}\includegraphics[width=0.9\textwidth,"
                      r"keepaspectratio]{%s.img/%s}\end{center}"
                      % (os.path.splitext(os.path.basename(path))[0], text))
-        elif kind == "verse":
-            o.append(anchor + r"\begin{verse}%s\end{verse}"
-                     % r"\\".join(_tex(l, links, notes_dict=notes_dict) for l in text.splitlines()))
         elif kind == "code":
             o.append(anchor + r"\begin{verbatim}" + "\n" + text + "\n" + r"\end{verbatim}")
         elif kind == "table":
@@ -1430,6 +1420,11 @@ def write_tex(path, meta, items, notes, images, note_prefix, st=None, cover=None
                 note = (r"\footnote[%d]{%s}" % (nums[bid], _tex(body, notes_dict=notes_dict))
                         if kw.get("separate_note_labels")
                         else r"\footnote{%s}" % _tex(body, notes_dict=notes_dict))
+            if kind == "verse":
+                lines = r"\\".join(_tex(l, links, notes_dict=notes_dict) for l in text.splitlines())
+                lines, note = _anchored(lines, bid, note)
+                o.append(anchor + r"\begin{verse}%s\end{verse}" % (lines + note))
+                continue
             p_tex = anchor + _tex(text, links, notes_dict=notes_dict)
             if bid.startswith("_about") or bid.startswith("_details"):
                 p_tex = r"\noindent " + p_tex
@@ -1870,6 +1865,18 @@ def write_fb2(dest, meta, items, notes, images, note_prefix, st=None, cover=None
             w("</stanza></poem>")
             in_poem = False
 
+    def translated_lines(b, text):
+        # Знак ставим по метке, иначе добавляем после последней строки.
+        a = ""
+        if b["id"] in nid:
+            num = next(n for k, n, _, _ in note_seq if k == nid[b["id"]])
+            sign = _note_sign(num, kw.get("separate_note_labels"))
+            a = f'<a l:href="#{nid[b["id"]]}" type="note">{sign}</a>'
+        parts = _br_parts(text)
+        for k, part in enumerate(parts):
+            body, a = _anchored(esc(part, b.get("links"), notes_map), b["id"], a)
+            yield body, a if k == len(parts) - 1 else ""
+
     was_title, after_img = False, False
     for b in blocks:
         text = anchored.get(b["id"]) or tr.get(b["id"], "")
@@ -1922,11 +1929,17 @@ def write_fb2(dest, meta, items, notes, images, note_prefix, st=None, cover=None
             if not in_poem:
                 w("<poem><stanza>")
                 in_poem = True
-            if kw.get("bilingual") and b["text"].strip():
-                w(f"<v{aid(b)}>{esc(b['text'], b.get('links'), notes_map)}</v>")
-                w(f"<v><emphasis>{esc(text, b.get('links'), notes_map)}</emphasis></v>")
-            else:
-                w(f"<v{aid(b)}>{esc(text, b.get('links'), notes_map)}</v>")
+            two = kw.get("bilingual") and b["text"].strip()
+            anchor = aid(b)
+            if two:
+                for part in _br_parts(b["text"]):
+                    w(f"<v{anchor}>{esc(part, b.get('links'), notes_map)}</v>")
+                    anchor = ""
+            for body, tail in translated_lines(b, text):
+                if two:
+                    body = f"<emphasis>{body}</emphasis>"
+                w(f"<v{anchor}>{body}{tail}</v>")
+                anchor = ""
         elif b["kind"] == "code":
             # В fb2 нет <pre>: листинг идёт строкой на абзац, а отступ держится
             # неразрывными пробелами — обычные читалка схлопнет.
@@ -1977,14 +1990,6 @@ def write_fb2(dest, meta, items, notes, images, note_prefix, st=None, cover=None
             if not open_sec:
                 w("<section>")
                 open_sec = True
-            a = ""
-            if b["id"] in nid:
-                num = next(n for k, n, _, _ in note_seq if k == nid[b["id"]])
-                sign = _note_sign(num, kw.get("separate_note_labels"))
-                a = f'<a l:href="#{nid[b["id"]]}" type="note">{sign}</a>'
-            # Перенос строки внутри абзаца: у <p> в fb2 нет <br/>, строки
-            # выходят соседними абзацами; знак сноски — где его метка, иначе
-            # на последней.
             two = kw.get("bilingual") and not b.get("asis") and b["text"].strip()
             style = kw.get("bilingual_style") or "light"
             if two:
@@ -1992,11 +1997,8 @@ def write_fb2(dest, meta, items, notes, images, note_prefix, st=None, cover=None
                     w(f"<p{aid(b) if k == 0 else ''}>{esc(part, b.get('links'), notes_map)}</p>")
                 if style == "cite":
                     w("<cite>")
-            parts = _br_parts(text)
             tl = (meta or {}).get("target_lang", "")
-            for k, part in enumerate(parts):
-                body, a = _anchored(esc(part, b.get('links'), notes_map), b["id"], a)
-                tail = a if k == len(parts) - 1 else ""
+            for k, (body, tail) in enumerate(translated_lines(b, text)):
                 if two:
                     if style == "italic":
                         body = f"<emphasis>{body}</emphasis>"

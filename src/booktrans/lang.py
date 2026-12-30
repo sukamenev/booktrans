@@ -317,6 +317,10 @@ def detect(text, sample=200000):
     return (best, score) if score >= MIN_SHARE else (None, score)
 
 
+def is_language_sample(b):
+    return b["kind"] in ("p", "verse") and len(b["text"]) > 60
+
+
 def target_share(blocks, code, sample=400):
     """Доля абзацев, уже написанных на целевом языке.
 
@@ -325,7 +329,7 @@ def target_share(blocks, code, sample=400):
     преобладает.
     """
     texts = [re.sub(r"<[^>]+>", "", b["text"]) for b in blocks
-             if b["kind"] in ("p", "verse") and len(b["text"]) > 60]
+             if is_language_sample(b)]
     if not texts:
         return 0.0
     step = max(1, len(texts) // sample)

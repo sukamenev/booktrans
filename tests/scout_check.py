@@ -632,6 +632,25 @@ def main():
        bool(seen) and "| Skitter; Weaver | Рой |" in seen[0],
        (seen[0][-200:] if seen else "запроса не было"))
 
+    # Строки должны дойти до самого запроса, даже если в книге одни стихи.
+    verse = {"kind": "verse", "text": "<i>Alpha</i><br/>Beta"}
+    mixed = [{"kind": "title", "text": "Heading"},
+             {"kind": "p", "text": "First<br>Second"},
+             {"kind": "note", "text": "Omitted"}, verse]
+    for name, book, expected in [
+        ("с прозой", mixed, "Heading\n\nFirst\nSecond\n\nAlpha\nBeta"),
+        ("только стихи", [verse], "Alpha\nBeta"),
+    ]:
+        seen.clear()
+        with _tf.TemporaryDirectory() as work:
+            try:
+                P.scout(work, book, Spy(), "", "задание", 1, hush)
+            except P.agent_mod.Fatal:
+                pass
+        ok("строки в разведке: " + name,
+           len(seen) == 1 and expected in seen[0] and seen[0].count("Alpha") == 1
+           and "Omitted" not in seen[0], seen[0][-500:] if seen else "нет запроса")
+
     # Канон ужимается под обрез agy: у книги с длинными словами текст части
     # занимает почти весь запрос, и канон выталкивал его за обрез — часть
     # падала, а запасная модель, тот же agy, падала следом.
@@ -684,6 +703,20 @@ def main():
        and all(b["text"].endswith(".") for x in gp for b in x)
        and " ".join(b["text"] for x in gp for b in x) == giant[0]["text"].strip(),
        [size(x) for x in gp][:5])
+
+    # Малый предел воспроизводит разрез одного многострочного блока.
+    lines = "Первая.<br>Вторая.<br>Третья."
+    pp, starts = P.scout_parts([{"kind": "title", "text": "Part<br>One"},
+                                {"kind": "verse", "text": lines}], cap=32)
+    ok("длинный стих сохраняет строки и укладывается в байты",
+       starts[-1] == "Part One" and all(size(part) <= 32 for part in pp)
+       and "".join(b["text"] for part in pp for b in part if b["kind"] == "verse")
+       == lines.replace("<br>", "\n"), (pp, starts))
+
+    lead = "Lead<br>" + "Word. " * 5
+    pp, _ = P.scout_parts([{"kind": "p", "text": lead}], cap=20)
+    ok("короткая строка перед сверхдлинной не требует отдельного запроса",
+       len(pp) == 2 and pp[0][0]["text"].startswith("Lead\nWord."), pp)
 
     # Часть, начавшаяся посреди главы, знает эту главу, а разборы приходят
     # на сведение подписанными: пачки пирамиды друг друга не видят, и

@@ -69,6 +69,21 @@ TAG = re.compile(r"</?[a-zA-Z][^>]*>")
 BR = re.compile(r"<br\s*/?>", re.I)
 
 
+def _check_breaks(src, result, *, optional=False):
+    """Сверяем переносы по блокам. Неудачную подстановку можно просто пропустить."""
+    for i in list(result):
+        if i not in src:
+            continue
+        expected = len(BR.findall(src[i]))
+        text, actual = BR.subn("<br>", result[i])
+        if actual == expected:
+            result[i] = text
+        elif optional:
+            del result[i]
+        else:
+            raise ValueError(T("breaks_changed", i, expected, actual))
+
+
 def strip(s, sep=""):
     return TAG.sub(sep, BR.sub(" ", s))
 
@@ -121,13 +136,15 @@ def _split_section(blocks, target, limit):
     """Одну секцию — на примерно равные части, а не «до предела и огрызок»."""
     total = sum(words(b["text"]) for b in blocks)
     n_blocks = sum(1 for b in blocks if b["kind"] in ("p", "verse", "note", "table"))
-    if total <= limit and n_blocks <= MAX_BLOCKS:
+    verse_count = sum(1 for b in blocks if b["kind"] == "verse")
+    verse_parts = -(-verse_count // MAX_VERSE) if MAX_VERSE > 0 else 0
+    if total <= limit and n_blocks <= MAX_BLOCKS and verse_parts <= 1:
         return [blocks]
     n = max(1, round(total / target))
     while total / n > limit:
         n += 1
     # ...и столько же раз, сколько нужно, чтобы блоков в куске было немного
-    n = max(n, -(-n_blocks // MAX_BLOCKS))
+    n = max(n, -(-n_blocks // MAX_BLOCKS), verse_parts)
     target = total / n
     ok = _cut_points(blocks)
     parts, cur, cw, done = [], [], 0, 0
@@ -175,7 +192,7 @@ def make_chunks(blocks, target=TARGET_WORDS):
     for b in blocks:
         if b.get("index"):
             continue                  # свой проход; номера кусков прозы не сдвигаются
-        if b["kind"] == "title" and any(x["kind"] == "p" for x in cur):
+        if b["kind"] == "title" and any(x["kind"] in ("p", "verse") for x in cur):
             sections.append(cur)
             cur = []
         cur.append(b)
@@ -663,9 +680,15 @@ def verse_canon(state, blocks):
     случайно встретившаяся в прозе, механику не трогает.
     """
     known = state.get("verse") or {}
-    return {b["id"]: known[fingerprint(b["text"])]
-            for b in blocks
-            if b["kind"] == "verse" and fingerprint(b["text"]) in known}
+    src, canon = {}, {}
+    for b in blocks:
+        if b["kind"] == "verse":
+            key = fingerprint(b["text"])
+            if key in known:
+                src[b["id"]] = b["text"]
+                canon[b["id"]] = known[key]
+    _check_breaks(src, canon, optional=True)
+    return canon
 
 
 def verse_learn(state, blocks, res):
@@ -1551,7 +1574,8 @@ def _regrow(agent, system, task, blocks, res, retries, log, fallback=None):
            and not LOSS_LOW <= off(i, v) <= LOSS_HIGH]
     if not bad:
         return res, 0
-    body = "\n\n".join(f"[[[P {i}]]]\n{src[i]}" for i in bad)
+    marks = {b["id"]: MARK.get(b["kind"], "P") for b in blocks}
+    body = "\n\n".join(f"[[[{marks[i]} {i}]]]\n{src[i]}" for i in bad)
     prompt = (task + "\n\n---\n\nЭти абзацы уже переводились, и перевод вышел "
               "заметно короче или длиннее оригинала: часть текста потерялась "
               "или попала чужая. Переведи их заново, целиком, ничего не "
@@ -1564,6 +1588,7 @@ def _regrow(agent, system, task, blocks, res, retries, log, fallback=None):
         return res, 0
     # Берём новое только там, где оно ближе к длине оригинала: переспрос
     # тоже может выйти хуже, и молча заменять им готовое незачем.
+    _check_breaks(src, again, optional=True)
     n = 0
     for i in bad:
         if again.get(i) and abs(off(i, again[i]) - 1) < abs(off(i, res[i]) - 1):
@@ -1615,7 +1640,7 @@ def translate(work, chunks, agent, system, task, retries, log, only=None,
         canon = verse_canon(state, c["blocks"])
         if canon:
             prompt += ("\n\n---\n\n" + lang.prompt("verse_canon")[0] + "\n\n"
-                       + "\n\n".join(f"[[[P {k}]]]\n{v}" for k, v in canon.items()))
+                       + "\n\n".join(f"[[[V {k}]]]\n{v}" for k, v in canon.items()))
         open(mkparent(f'{lpath(work, "prompts", to)}/{idx:04d}.txt'), "w",
              encoding="utf-8").write(prompt)
 
@@ -1826,6 +1851,7 @@ def _parse_translate(out, expected, src=None):
             first = min(stubs, key=lambda i: expected.index(i)
                         if i in expected else 10 ** 9)
             raise Truncated(first, len(stubs), len(expected))
+        _check_breaks(src, res)
     twin = _twins(res, src or {}, expected)
     if twin:
         raise ValueError(f"один перевод на два блока: {twin[0]} и {twin[1]} "
@@ -2021,6 +2047,7 @@ def edit(work, chunks, agent, system, task, retries, log, only=None, jobs=1,
             # на обрубок запроса просила прислать текст, и кусок лёг готовым.
             if not res and "[[[NOTES]]]" not in o:
                 raise ValueError("ответ без разметки: ни блоков, ни [[[NOTES]]]")
+            _check_breaks(draft, res)
             swap = _swap_edit(res, draft)
             if swap:
                 raise ValueError(
@@ -2403,6 +2430,7 @@ def _parse_verify(out, want, must=None, size=None, snap=None):
             raise ValueError(f"исправление {fat[:3]} вдвое длиннее оригинала —"
                              " убери из него всё, кроме самого абзаца")
     if snap:
+        _check_breaks(snap, fixes)
         lost = [i for i, v in fixes.items() if _marks_differ(snap.get(i), v)]
         if lost:
             raise ValueError(f"исправление {lost[:3]} трогает служебные"
@@ -4133,6 +4161,27 @@ def _sentences(text, cap):
     return out + ([cur] if cur else [])
 
 
+def _scout_text(b):
+    return TAG.sub("", BR.sub("\n", b["text"]))
+
+
+def _scout_lines(text, cap):
+    """Длинный блок с br режем по строкам, сохраняя переносы после пунктуации."""
+    data = text.encode()
+    while len(data) > cap:
+        end = data.rfind(b"\n", 0, cap) + 1
+        # Если следующую строку всё равно придётся резать, начнём её в этой части.
+        if not end or (len(data) > end + cap and data.find(b"\n", end, end + cap) < 0):
+            end = data.rfind(b" ", end, cap) + 1
+        if not end:
+            end = len(data[:cap].decode("utf-8", "ignore").encode())
+        if not end:
+            raise ValueError("scout byte limit too small for a character")
+        yield data[:end].decode()
+        data = data[end:]
+    yield data.decode()
+
+
 def scout_parts(blocks, cap=SCOUT_BYTES):
     """Части разведки и глава, внутри которой каждая начинается.
 
@@ -4140,18 +4189,20 @@ def scout_parts(blocks, cap=SCOUT_BYTES):
     байтах, и на слово их приходится от шести (английская проза) до
     тринадцати (кириллица, немецкие сложные слова, медицина). Режем в меньшую
     сторону, по границе абзаца: часть предела не превышает. Абзац длиннее
-    предела делится по концам предложений.
+    предела делится по концам предложений, а с явными переносами — по строкам.
 
     Глава нужна части, стартующей посреди главы: своего заголовка она не
     видит, а перемены в справочнике датируются главами.
     """
     parts, starts, cur, size, last_title = [], [], [], 0, ""
-    for b in (b for b in blocks if b["kind"] in ("p", "title")):
-        text = strip(b["text"])
-        pieces = [b] if len(text.encode()) + 2 <= cap else [
-            {**b, "text": t} for t in _sentences(text, cap - 2)]
+    for b in (b for b in blocks if b["kind"] in ("p", "title", "verse")):
+        text = _scout_text(b)
+        pieces = [b]
+        if len(text.encode()) + 2 > cap:
+            split = _scout_lines if BR.search(b["text"]) else _sentences
+            pieces = [{**b, "text": t} for t in split(text, cap - 2)]
         for pb in pieces:
-            n = len(strip(pb["text"]).encode()) + 2
+            n = len(_scout_text(pb).encode()) + 2
             if cur and size + n > cap:
                 parts.append(cur)
                 cur, size = [], 0
@@ -4160,7 +4211,7 @@ def scout_parts(blocks, cap=SCOUT_BYTES):
             cur.append(pb)
             size += n
         if b["kind"] == "title":
-            last_title = text
+            last_title = strip(b["text"])
     if cur:
         parts.append(cur)
     return parts, starts
@@ -4242,7 +4293,7 @@ def scout(work, blocks, agent, system, task, retries, log, to='ru',
     def _ask(i):
         nonlocal meta
         part = parts[i - 1]
-        text = "\n\n".join(strip(b["text"]) for b in part)
+        text = "\n\n".join(_scout_text(b) for b in part)
         # Имя исходного файла и метаданные книги — мощнейшие подсказки для старта.
         hint = ""
         if hints and i == 1:

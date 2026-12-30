@@ -15,12 +15,13 @@ import shutil
 import signal
 import sys
 import tempfile
+from unittest.mock import Mock, patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "src"))
 
-from booktrans import cli, lang                             # noqa: E402
-from booktrans.run import chunk_numbers, locked             # noqa: E402
+from booktrans import cli, extract, lang, pipeline          # noqa: E402
+from booktrans.run import Run, chunk_numbers, locked        # noqa: E402
 
 for k in list(os.environ):
     if k.startswith("BT_"):
@@ -72,6 +73,63 @@ def main():
                 ok(option + " " + value + " отклоняется", exc.code == 2)
             else:
                 ok(option + " " + value + " отклоняется", False)
+
+    # ---- объём книги и отдельный порог проверки языка
+    def check_stop(name, check, messages, stop):
+        messages.clear()
+        try:
+            check()
+        except SystemExit as exc:
+            ok(name, exc.code == 1 and stop in messages, messages)
+        else:
+            ok(name, stop is None, messages)
+
+    def measure(prose, verses, words, stop=None, *, verse="one<br>two three"):
+        messages = []
+        run = Run(args(), ".", lambda line: messages.append(line.strip()), Mock(), [])
+        run.meta = {}
+        run.blocks = [{"kind": "title", "text": "Heading"}]
+        run.blocks.extend({"kind": "p", "text": "one two three"} for _ in range(prose))
+        run.blocks.extend({"kind": "verse", "text": verse} for _ in range(verses))
+        name = f"{prose} p, {verses} verse, {words} слов"
+        check_stop(name, run.measure, messages, stop)
+        ok("счёт: " + name, lang.T("counts", prose + verses, words, 1, 1) in messages, messages)
+
+    measure(20, 0, 61)
+    measure(19, 1, 61)
+    measure(0, 20, 61)
+    measure(0, 19, 58, lang.T("stop_no_text", 19, 58))
+    measure(0, 1, 499, lang.T("stop_no_text", 1, 499), verse="word " * 498)
+    measure(0, 1, 500, verse="word " * 499)
+
+    # ---- одна выборка для проверки языка до разметки и перед переводом
+    def language(name, body, stop, *options):
+        with tempfile.TemporaryDirectory() as work:
+            a = args("--to", "en", *options)
+            a.book = os.path.join(work, "book.fb2")
+            with open(a.book, "w", encoding="utf-8") as f:
+                f.write('<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0">'
+                        "<body><section><title><p>Heading</p></title>"
+                        + body + "</section></body></FictionBook>")
+            messages = []
+            run = Run(a, work, lambda line: messages.append(line.strip()), Mock(), ["structure"])
+            run.meta, run.blocks, _, _ = extract.read_book(a.book)
+            with patch.object(pipeline, "detect_structure", return_value={}) as model:
+                expected = lang.T("stop_same_lang", 1.0) if stop else None
+                check_stop(name + "до разметки", run._styles, messages, expected)
+                check_stop(name + "перед переводом", run.measure, messages, expected)
+                ok(name + "запрос структуры", model.call_count == int(not stop))
+
+    line = "The light was fading and the wind was blowing through the trees."
+    para = f"<p>{line[:61]}</p>"
+    verse = f"<poem><stanza><v>{line[:61]}</v></stanza></poem>"
+    language("19 p и verse, ", para * 19 + verse, True)
+    language("только стихи, ", verse * 20, True)
+    language("19 p и 60 символов, ", para * 19 + f"<p>{line[:60]}</p>", False)
+    language("20 p, ", para * 20, True)
+    other = "<p>В саду под деревьями стояла деревянная скамейка, а за ней тихо журчала вода в ручье.</p>"
+    language("ровно 90%, ", para * 18 + other * 2, False)
+    language("принудительный перевод, ", para * 20, False, "--force-translate")
 
     # ---- номера кусков
     got = chunk_numbers("5, 6,41-43")

@@ -20,13 +20,14 @@ PIXEL = base64.b64decode(
     'hQGAhKmMIQAAAABJRU5ErkJggg==')
 
 
-def xhtml(body):
+def xhtml(body, prefix=''):
+    attr = f' epub:prefix="{prefix}"' if prefix else ''
     return ('<html xmlns="http://www.w3.org/1999/xhtml" '
-            'xmlns:epub="http://www.idpf.org/2007/ops" lang="en">'
+            f'xmlns:epub="http://www.idpf.org/2007/ops" lang="en"{attr}>'
             '<head><title>Test</title></head><body>' + body + '</body></html>')
 
 
-def epub(path, body, cover_body=None, picture=False):
+def epub(path, body, cover_body=None, picture=False, prefix=''):
     """Минимальная EPUB 3: обязательные метаданные — только заглушки."""
     with zipfile.ZipFile(path, 'w') as z:
         z.writestr('mimetype', 'application/epub+zip')
@@ -50,7 +51,7 @@ def epub(path, body, cover_body=None, picture=False):
                     + '</manifest><spine>'
                     + ('<itemref idref="cover-page"/>' if cover_body is not None else '')
                     + '<itemref idref="ch"/></spine></package>')
-        z.writestr('ch.xhtml', xhtml(body))
+        z.writestr('ch.xhtml', xhtml(body, prefix))
         z.writestr('nav.xhtml', xhtml('<nav epub:type="toc"><ol><li>'
                                      '<a href="ch.xhtml">Test</a></li></ol></nav>'))
         if cover_body is not None:
@@ -65,15 +66,15 @@ def doc(body, styles=None):
 
 
 class FlowCheck(unittest.TestCase):
-    def read_synthetic(self, ext, body, styles=None, picture=False):
+    def read_synthetic(self, ext, body, styles=None, picture=False, prefix=''):
         options = {'ignore_cleanup_errors': True} if sys.version_info >= (3, 10) else {}
         with tempfile.TemporaryDirectory(**options) as directory:
             path = Path(directory) / ('test.' + ext)
             if ext == 'epub':
-                epub(path, body, picture=picture)
+                epub(path, body, picture=picture, prefix=prefix)
             else:
                 # Байтами: текстовый режим на Windows превратил бы \n в \r\n.
-                path.write_bytes(xhtml(body).encode('utf-8'))
+                path.write_bytes(xhtml(body, prefix).encode('utf-8'))
                 if picture:
                     (path.parent / 'pic.png').write_bytes(PIXEL)
             return E.read_book(str(path), styles=styles)[1]
@@ -405,6 +406,118 @@ class FlowCheck(unittest.TestCase):
                         self.assertEqual(block.get('links', []), links)
                     if 'id="k"' in markup:
                         self.assertEqual(blocks[2].get('anchors'), ['k'])
+
+    def test_verse_context(self):
+        body = ('<p>Intro</p><blockquote epub:type="epigraph z3998:poem">'
+                'First<br/>Second<p><a href="#end">Third</a></p>Last'
+                '</blockquote><p id="end">End</p>')
+        for ext in ('epub', 'html'):
+            for styles in (None, {'p|': 'p'}):
+                with self.subTest(ext=ext, styles=styles):
+                    blocks = self.read_synthetic(ext, body, styles)
+                    self.assertEqual([(b['kind'], b['text']) for b in blocks], [
+                        ('p', 'Intro'), ('verse', 'First<br>Second'), ('verse', '<a1>Third</a1>'),
+                        ('verse', 'Last'), ('p', 'End')])
+                    self.assertEqual(blocks[2]['links'], ['#s01.b0005'])
+                    self.assertEqual(blocks[-1]['id'], 's01.b0005')
+
+    def test_verse_context_prefix(self):
+        prefix = 'lit: https://www.daisy.org/z3998/2012/vocab/structure/ z3998: https://example.org/'
+        body = ('<p class="v">A<br/>B</p><p epub:type="z3998:poem">C</p>'
+                '<p epub:type="lit:poems">D</p><p epub:type="lit:lyrics">E</p>'
+                '<p epub:type="lit:song">F</p><p epub:type="lit:hymn">G</p>')
+        for ext in ('epub', 'html'):
+            with self.subTest(ext=ext):
+                blocks = self.read_synthetic(ext, body, prefix=prefix)
+                self.assertEqual([b['kind'] for b in blocks], ['p'] * 3 + ['verse'] * 3)
+
+    def test_verse_context_prefix_comma(self):
+        prefix = 'z3998: http://www.daisy.org/z3998/2012/vocab/structure/'
+        other = ' se: https://example.org/'
+        body = '<blockquote epub:type="z3998:poem"><p>A<br/>B</p></blockquote>'
+        for ext in ('epub', 'html'):
+            with self.subTest(ext=ext):
+                blocks = self.read_synthetic(ext, body, prefix=prefix + ',' + other)
+                self.assertEqual(blocks[0]['kind'], 'verse')
+                self.assertEqual(blocks, self.read_synthetic(ext, body, prefix=prefix + other))
+                for suffix in (',', ',other' + other):
+                    self.assertEqual(self.read_synthetic(ext, body, prefix=prefix + suffix)[0]['kind'], 'p')
+
+    def test_verse_context_roles(self):
+        body = ('<section epub:type="z3998:verse"><header><p>Head</p></header>'
+                '<p class="part">Part</p><p class="omit">Skip</p>'
+                '<p>Read <cite>Source</cite></p><p><i><cite>Book</cite></i></p>'
+                '<section role="doc-endnotes"><ol><li>Annotation</li></ol></section></section>')
+        blocks, _ = doc(body, {'p|part': 'subtitle', 'p|omit': 'skip'})
+        self.assertEqual([b[0] for b in blocks], ['p', 'subtitle', 'verse', 'p', 'p'])
+
+    def test_verse_page(self):
+        body = ('<p><a href="#end">Contents</a><br/>Next</p>'
+                '<img src="pic.png" alt="pic"/><p id="end"><em>Last</em></p>')
+        blocks = self.read_synthetic('epub', body, {'p|': 'verse'}, picture=True)
+        self.assertEqual([(b['kind'], b['text']) for b in blocks],
+                         [('verse', '<a1>Contents</a1><br>Next'), ('image', 'pic.png'),
+                          ('verse', '<i>Last</i>')])
+        self.assertEqual(blocks[0]['links'], ['#s01.b0003'])
+        self.assertEqual(blocks[2]['id'], 's01.b0003')
+
+    def test_verse_on_filtered_pages(self):
+        for tail, expected in [('<p>Contents unknown.</p>', ['Contents unknown.']),
+                               ('<h2>Part</h2>' * 5, ['Part'] * 5)]:
+            with self.subTest(tail=tail):
+                body = '<p class="line">Line</p>' + tail
+                blocks = self.read_synthetic('epub', body, {'p|line': 'verse'})
+                self.assertEqual([b['text'] for b in blocks], ['Line'] + expected)
+
+    def test_verse_on_another_page(self):
+        # Карта стихов не должна отменять фильтры на соседней странице.
+        for toc in ('<p>Contents</p>', '<h2>Part</h2>' * 5,
+                    '<p><a href="https://example.org/">Part</a></p>' * 5):
+            with self.subTest(toc=toc), tempfile.TemporaryDirectory() as d:
+                path = Path(d) / 'test.epub'
+                epub(path, '<p>Intro</p><p class="line">Line</p>', cover_body=toc)
+                blocks = E.read_book(str(path), styles={'p|line': 'verse'})[1]
+                self.assertEqual([b['text'] for b in blocks], ['Intro', 'Line'])
+
+    def test_verse_outside_navigation(self):
+        nav = ''.join(f'<nav epub:type="{kind}"><h2>Contents</h2><ol><li>Entry</li></ol></nav>'
+                      for kind in ('toc', 'page-list', 'landmarks', 'lot'))
+        body = (f'<section id="start">{nav}Intro<a href="#line">1</a>'
+                '<p id="line"><a href="#start">Line</a></p></section>')
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'test.epub'
+            epub(path, body + '<p>Downloaded from example.org</p>')
+            meta, blocks, _, _ = E.read_book(str(path), styles={'p|': 'verse'})
+        self.assertEqual(meta['_cleaned']['watermarks'], 1)
+        self.assertEqual([(b['kind'], b['text']) for b in blocks],
+                         [('p', 'Intro<a1>1</a1>'), ('verse', '<a1>Line</a1>')])
+        self.assertEqual(blocks[0]['links'], ['#s01.b0002'])
+        self.assertEqual(blocks[1]['links'], ['#s01.b0001'])
+        blocks = self.read_synthetic('epub', 'First' + nav + 'Second', {'body|': 'verse'})
+        self.assertEqual([b['text'] for b in blocks], ['First', 'Second'])
+
+    def test_verse_navigation_controls(self):
+        nav = '<nav epub:type="page-list"><h2>Contents</h2><ol><li>42</li></ol></nav>'
+        with self.assertRaises(E.BadBook):
+            self.read_synthetic('epub', nav + '<p>Entry</p>', {'li|': 'verse'})
+        # Уже читавшаяся страница не должна потерять навигацию.
+        body = '<p>Intro</p>' + nav + '<p class="line">Line</p>'
+        blocks = self.read_synthetic('epub', body, {'p|line': 'verse'})
+        self.assertEqual([b['text'] for b in blocks], ['Intro', 'Contents', '42', 'Line'])
+        # При восстановлении отсеянной страницы оставляем только стих.
+        blocks = self.read_synthetic('epub', nav + '<p epub:type="z3998:poem">Line</p>')
+        self.assertEqual([(b['kind'], b['text']) for b in blocks], [('verse', 'Line')])
+
+    def test_auto_verse_keeps_navigation(self):
+        line = '<p id="line" epub:type="z3998:poem"><a href="#toc">Line</a></p>'
+        for heading, count in [('Contents', 1), ('Part', 5)]:
+            with self.subTest(heading=heading):
+                heads = f'<h2><a href="#line">{heading}</a></h2>' * count
+                blocks = self.read_synthetic('epub', line + f'<nav id="toc">{heads}</nav>')
+                self.assertEqual(len(blocks), count + 1)
+                self.assertEqual(blocks[0]['links'], ['#s01.b0002'])
+                self.assertEqual(blocks[1]['links'], ['#s01.b0001'])
+                self.assertEqual(blocks[0]['kind'], 'verse')
 
     def test_svg_cover(self):
         cover = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1">'

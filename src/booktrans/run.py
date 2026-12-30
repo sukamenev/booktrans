@@ -280,9 +280,21 @@ class Run:
         if cl.get("watermarks") or cl.get("junk_pages"):
             log("  " + T("cleaned", cl.get("watermarks", 0), cl.get("junk_pages", 0)))
 
+    def _check_language(self, blocks):
+        if self.args.force_translate:
+            return
+        if sum(lang.is_language_sample(b) for b in blocks) < 20:
+            return
+        share = lang.target_share(blocks, self.args.to)
+        if share > 0.9:
+            self.log("")
+            self.log("  " + self.T("stop_same_lang", share))
+            self.log("  " + self.T("same_lang_hint"))
+            sys.exit(1)
+
     def _styles(self):
         """Карта стилей: какие из них заголовки. Этап structure."""
-        a, w, T, log = self.args, self.work, self.T, self.log
+        a, w, log = self.args, self.work, self.log
         if "structure" not in self.steps:
             sp = f"{w}/structure.json"
             if not os.path.exists(sp):
@@ -297,13 +309,7 @@ class Run:
                 a.book, encoding=a.encoding, ask=self.ask_model, agent=self.ocr_agent)
         except extract.BadBook as e:
             sys.exit(f"\n  {e}")
-        if sum(1 for b in pre_blocks if b["kind"] == "p") >= 20:
-            pre = lang.target_share(pre_blocks, a.to)
-            if pre > 0.9 and not a.force_translate:
-                log("")
-                log("  " + T("stop_same_lang", pre))
-                log("  " + T("same_lang_hint"))
-                sys.exit(1)
+        self._check_language(pre_blocks)
         log("")
         log(head("step_structure"))
         # Перепись стилей — работа опознавательная, та же, что разметка
@@ -412,21 +418,16 @@ class Run:
         """
         a, T, log, blocks = self.args, self.T, self.log, self.blocks
         self.chunks = pipeline.make_chunks(blocks, a.chunk_words)
-        paras = sum(1 for b in blocks if b["kind"] == "p")
+        text_blocks = sum(b["kind"] in ("p", "verse") for b in blocks)
         heads = sum(1 for b in blocks if b["kind"] == "title")
         total_words = sum(c["words"] for c in self.chunks)
-        log("  " + T("counts", paras, total_words, len(self.chunks), heads))
+        log("  " + T("counts", text_blocks, total_words, len(self.chunks), heads))
         if self.meta.get("links"):
             log("  " + T("links_found", self.meta["links"]))
-        share = lang.target_share(blocks, a.to)
-        if share > 0.9 and not a.force_translate and paras >= 20:
+        self._check_language(blocks)
+        if text_blocks < 20 and total_words < 500:
             log("")
-            log("  " + T("stop_same_lang", share))
-            log("  " + T("same_lang_hint"))
-            sys.exit(1)
-        if paras < 20 and total_words < 500:
-            log("")
-            log("  " + T("stop_no_text", paras, total_words))
+            log("  " + T("stop_no_text", text_blocks, total_words))
             log("  " + T("no_text_hint"))
             sys.exit(1)
         if not heads:
