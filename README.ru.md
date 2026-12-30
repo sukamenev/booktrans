@@ -22,8 +22,8 @@ pdf, md или txt, на выходе готовая книга в epub, fb2, ht
 готовую работу.
 
 Модели и правила перевода выбираете вы. BookTrans ведёт работу с книгой
-целиком — через Antigravity, Claude Code, Codex или API. Он не заменяет
-живого переводчика и не гарантирует результата без ошибок.
+целиком — через Antigravity, Claude Code, Codex, OpenCode или API. Он не
+заменяет живого переводчика и не гарантирует результата без ошибок.
 
 ## Как перевести книгу целиком
 
@@ -581,6 +581,9 @@ Thoat — тоат, восьминогое ездовое животное; не
 
 В готовых профилях Sol — это GPT-6.2 Sol, Terra — GPT-6.1 Terra.
 
+Для OpenCode отдельный профиль не нужен: он подключается ключом
+`--agent opencode --model поставщик/модель`, см. [OpenCode CLI](#opencode-cli).
+
 Парные (`agy-claude`, `claude-agy`) дотягиваются до чужого поставщика: у него
 свой счёт лимитов и отказы не на тех же местах. Нужны обе половины.
 
@@ -1006,8 +1009,8 @@ BookTrans отвечает за перевод и постоянные иден�
 ## OpenRouter
 
 [OpenRouter](https://openrouter.ai) — один ключ API к моделям всех
-поставщиков разом, плата по токенам; в том числе DeepSeek, Qwen, Kimi, до
-которых ни один из трёх CLI выше не дотягивается.
+поставщиков разом, плата по токенам; в том числе DeepSeek, Qwen, Kimi, которых
+нет в наборе встроенных CLI.
 
 ```bash
 export OPENROUTER_API_KEY=sk-or-…
@@ -1295,6 +1298,7 @@ src/booktrans/tune.py            пороги конвейера
 src/booktrans/prompts/           задания на каждый проход
 src/booktrans/langs/             правила языка перевода
 src/booktrans/agents/booktrans/  агент agy без инструментов
+src/booktrans/agents/opencode/   агент OpenCode без инструментов
 src/booktrans/ui/                сообщения интерфейса
 watermarks.txt                  дополнительные образцы водяных знаков
 ```

@@ -20,8 +20,9 @@ editing and verification support translation quality; resumable passes and
 rebuilding without model calls avoid repeating finished work.
 
 You still choose the models and translation rules. BookTrans handles the
-book-level workflow, whether you use Antigravity, Claude Code, Codex or an API.
-It does not replace a human translator or guarantee an error-free result.
+book-level workflow, whether you use Antigravity, Claude Code, Codex, OpenCode
+or an API. It does not replace a human translator or guarantee an error-free
+result.
 
 ## Translating a book
 
@@ -581,6 +582,9 @@ Bundled profiles live in `profiles/`:
 
 Bundled profiles use GPT-6.2 Sol and GPT-6.1 Terra where those models are listed.
 
+OpenCode needs no profile: use `--agent opencode --model provider/model`, see
+[OpenCode CLI](#opencode-cli).
+
 The paired ones (`agy-claude`, `claude-agy`) reach across providers: a
 separate quota, and refusals that fall in different places. Both halves have
 to be installed.
@@ -1008,8 +1012,8 @@ Hebrew and Arabic tables, plus East Asian `shift_jis`, `euc_jp`, `gb18030`,
 ## OpenRouter
 
 [OpenRouter](https://openrouter.ai) is one API key to the models of every
-provider at once, paid per token — DeepSeek, Qwen, Kimi and the like
-included, which none of the three CLIs above reaches.
+provider at once, paid per token — DeepSeek, Qwen, Kimi and the like included,
+which the built-in CLI agent defaults do not offer.
 
 ```bash
 export OPENROUTER_API_KEY=sk-or-…
@@ -1304,6 +1308,7 @@ src/booktrans/tune.py            pipeline thresholds
 src/booktrans/prompts/           tasks for each pass
 src/booktrans/langs/             target language rules
 src/booktrans/agents/booktrans/  tool-less agy agent
+src/booktrans/agents/opencode/   tool-less OpenCode agent
 src/booktrans/ui/                interface messages
 watermarks.txt                  extra watermark patterns
 ```
