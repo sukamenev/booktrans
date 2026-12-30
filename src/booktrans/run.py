@@ -170,7 +170,7 @@ class Run:
         чтение нужнее чистого статуса. Молчать об этом итог не должен."""
         if not self.chunks:
             return
-        gaps = pipeline.pass_gaps(self.work, self.chunks, self.args.to)
+        gaps = pipeline.pass_gaps(self.work, self.chunks, self.args.to, full=self.args.full_verify)
         if not gaps:
             return
         T, log = self.T, self.log
@@ -697,6 +697,6 @@ class Run:
                  bool(self.made_by_ocr))
         build.unfinished_edits(w, log, self.T, a.to)
         build.review_report(w, log, to=a.to)
-        build.sources_report(w, log, to=a.to)
+        build.sources_report(w, log, to=a.to, blocks=self.blocks)
         build.usage_report(w, log, self.T, a.to)
         return True

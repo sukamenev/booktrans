@@ -1064,7 +1064,60 @@ def chunk_ranges(idx):
     return ",".join(out)
 
 
-def pass_gaps(work, chunks, to=""):
+def _translation_state(files, owners=None, raw=None):
+    """Отпечатки оригинала по последнему переводу каждого блока."""
+    have, old = {}, False
+    for _, path in files:
+        with open(path, encoding="utf-8") as stream:
+            x = json.load(stream)
+        fp = x.get("src") or {}
+        old = old or not fp
+        have.update({k: fp.get(k) for k in x["tr"]})
+        if raw is not None:
+            raw.update(x["tr"])
+        if owners is not None:
+            owners.update(dict.fromkeys(x["tr"], path))
+    return have, old
+
+
+def _translated(c, have):
+    # Готовность считаем по блокам: между запусками нарезка могла измениться.
+    # У старых переводов нет отпечатка, им верим на слово.
+    return all(b["id"] in have
+               and have[b["id"]] in (None, fingerprint(b["text"]))
+               for b in translatable(c["blocks"]))
+
+
+def _edit_state(files, raw):
+    # Что уже отредактировано — тоже по блокам, а не по номерам файлов. Кусок,
+    # на котором правка оборвалась, считаем сделанным только до места обрыва.
+    ready, stuck = set(), {}
+    for _, path in sorted(files):
+        with open(path, encoding="utf-8") as stream:
+            x = json.load(stream)
+        bl = x.get("blocks") or []
+        at = x.get("stopped_at") or len(bl)
+        fp = x.get("src") or {}
+        # Считаем по `src`, а не по списку `blocks`. Имя файла — номер
+        # куска, а нарезка между прогонами меняется, и файл с тем же
+        # номером перезаписывается под другие блоки. Карты `src` и `edits`
+        # при этом сливаются со старыми, список `blocks` — заменяется. По
+        # нему выходило, что работа, сделанная при прежней нарезке, не
+        # сделана: на живой книге так теряло запись 201 блоков, и каждый
+        # запуск переделывал горстку кусков — а новая запись стирала
+        # предыдущую, и конца этому не было.
+        # Правка сделана по переводу; перевели заново — править надо снова.
+        if fp:
+            got = {i for i, f in fp.items() if f == fingerprint(raw.get(i, ""))}
+            ready |= got - set(bl[at:])
+        else:
+            ready.update(bl[:at])        # файлы прежних выпусков
+        for i in bl[at:]:
+            stuck[i] = x.get("model") or ""
+    return ready, stuck
+
+
+def pass_gaps(work, chunks, to="", *, full=True):
     """Проходы, начатые и не доведённые до конца: [(проход, сделано, всего,
     номера кусков без результата)]. Кусок без файла правки не правлен —
     так бывает, когда --self-edit never оставил очередь пустой; файл с
@@ -1072,16 +1125,37 @@ def pass_gaps(work, chunks, to=""):
     начинался: книгу правят не всегда, и это не недоделка."""
     # Кусок без единого блока для модели — выброшенный указатель, список
     # литературы как есть — проходам не нужен, и его отсутствие не недоделка.
-    out, want = [], [c["index"] for c in chunks if translatable(c["blocks"])]
-    for sub in ("tr", "ed", "vf"):
-        done = set()
-        for _, p in chunk_files(lpath(work, sub, to)):
-            x = json.load(open(p, encoding="utf-8"))
-            if not (sub == "ed" and x.get("stopped_at")):
-                done.add(int(x.get("index") or os.path.basename(p)[:4]))
-        missing = [i for i in want if i not in done]
-        if done and missing:
-            out.append((sub, len(want) - len(missing), len(want), missing))
+    out, want = [], [c for c in chunks if translatable(c["blocks"])]
+
+    def report(sub, indices, missing):
+        if missing:
+            out.append((sub, len(indices) - len(missing), len(indices), missing))
+
+    files = chunk_files(lpath(work, "tr", to))
+    edits = chunk_files(lpath(work, "ed", to))
+    raw = {}
+    if files:
+        have, _ = _translation_state(files, raw=raw if edits else None)
+        report("tr", want, [c["index"] for c in want if not _translated(c, have)])
+    if edits:
+        ready, _ = _edit_state(edits, raw)
+        report("ed", want, [c["index"] for c in want
+                            if any(b["id"] not in ready for b in translatable(c["blocks"]))])
+
+    files = chunk_files(lpath(work, "vf", to))
+    if files:
+        by_index = {c["index"]: c for c in want}
+        orig = {b["id"]: b["text"] for c in want for b in c["blocks"]}
+        cur, _ = all_translations(work, to)
+        prepare, _ = _verify_checker(work, orig, cur, to, full, files)
+        required = {idx: {b["id"] for b in translatable(c["blocks"])}
+                    for idx, c in by_index.items()} if full else {}
+        for idx, ids, notes in _verify_inputs(work, by_index, orig, cur, to, full, None):
+            if not full:
+                required[idx] = set(ids)
+            if prepare(idx, ids, notes) is None:
+                required[idx].difference_update(ids)
+        report("vf", required, [idx for idx, ids in required.items() if ids])
     return out
 
 
@@ -1113,7 +1187,7 @@ def chunk_files(d):
     return [(n, p) for _, n, p in sorted(out, key=lambda x: x[0])]
 
 
-def _save(path, obj, keep=True, stamp=True):
+def _save(path, obj, keep=True, stamp=True, owners=None, replace_notes=None, remark=None):
     """Записать файл куска целиком или никак.
 
     При `--jobs > 1` соседний поток читает хвост предыдущего куска ровно
@@ -1125,15 +1199,31 @@ def _save(path, obj, keep=True, stamp=True):
     кусок стал восьмидесятым. Тогда `--only translate --chunks 29` пишет
     `tr/0029.json` для нового двадцать девятого куска и стирает переводы,
     лежавшие там от старого. На живой книге так пропало 104 блока из 701, и
-    увидеть это можно было только на сборке. Читают эти файлы по номерам
-    блоков, а не по именам, поэтому лишняя запись безвредна: не подойдёт
-    отпечаток — её просто не возьмут.
+    увидеть это можно было только на сборке. Сохраняем соседние переводы
+    вместе с пояснениями, если более свежей копии нет в другом файле.
     """
     if keep and os.path.exists(path):
         try:
             was = json.load(open(path, encoding="utf-8"))
         except Exception:
             was = {}
+        if "tr" in obj and "tr" in was:
+            # Не обновляем время устаревших копий соседних переводов.
+            stale = {k for k in was["tr"] if owners and owners.get(k, path) != path}
+            for bid in stale:
+                del was["tr"][bid]
+                (was.get("src") or {}).pop(bid, None)
+            replace_notes = stale | obj["tr"].keys()
+        if replace_notes is not None:
+            kept = [n for n in was.get("footnotes") or [] if n["block"] not in replace_notes]
+            obj["footnotes"] = kept + (obj.get("footnotes") or [])
+        if remark is not None and obj["remark"] != was.get("remark"):
+            # Общий отпечаток замечаний сменился. Из сверки без замечаний
+            # можно перенести блоки, к которым и сейчас нет вопросов.
+            if was.get("remark") == fingerprint(""):
+                was["src"] = {i: fp for i, fp in (was.get("src") or {}).items() if i not in remark}
+            else:
+                was.pop("src", None)
         for k in BY_BLOCK:
             if isinstance(was.get(k), dict) and isinstance(obj.get(k), dict):
                 if k == "edits":
@@ -1486,14 +1576,8 @@ def translate(work, chunks, agent, system, task, retries, log, only=None,
     os.makedirs(lpath(work, "tr", to), exist_ok=True)
     sp = lpath(work, "state.json", to)
     state = json.load(open(sp, encoding="utf-8")) if os.path.exists(sp) else {"sum": {}, "terms": {}}
-    # готовность считаем по блокам, а не по именам файлов: если нарезка
-    # изменилась, старый файл покроет не те блоки и оставит дыру
-    have, old = {}, False
-    for _, p_ in chunk_files(lpath(work, "tr", to)):
-        x = json.load(open(p_, encoding="utf-8"))
-        fp = x.get("src") or {}
-        old = old or not fp
-        have.update({k: fp.get(k) for k in x["tr"]})
+    owners = {}
+    have, old = _translation_state(chunk_files(lpath(work, "tr", to)), owners)
     if old:
         log("  " + T("no_fingerprint"))
 
@@ -1504,24 +1588,17 @@ def translate(work, chunks, agent, system, task, retries, log, only=None,
     ref_rows = split_ref(open(rp, encoding="utf-8").read())[1] \
         if os.path.exists(rp) else []
 
-    # Готово — это когда и блок тот же, и текст в нём тот же. Отпечатка
-    # нет только у файлов от прежних версий: там верим на слово.
-    def translated(c):
-        return all(b["id"] in have
-                   and have[b["id"]] in (None, fingerprint(b["text"]))
-                   for b in translatable(c["blocks"]))
-
     done = skipped = 0
     refused, halted = [0], False
     if not only and chunks:
-        left = sum(1 for c in chunks if not translated(c))
+        left = sum(1 for c in chunks if not _translated(c, have))
         log("  " + T("tr_todo", left, len(chunks) - left))
     for i, c in enumerate(chunks):
         idx = c["index"]
         if only and idx not in only:
             continue
         out_path = f'{lpath(work, "tr", to)}/{idx:04d}.json'
-        if not only and translated(c):
+        if not only and _translated(c, have):
             skipped += 1
             continue
         summary = condense(state, idx, agent, retries, log, fallback)
@@ -1644,7 +1721,8 @@ def translate(work, chunks, agent, system, task, retries, log, only=None,
                             if meta.get(k)},
                          "tr": res,
                          "src": {b["id"]: fingerprint(b["text"])
-                                 for b in translatable(c["blocks"])}})
+                                 for b in translatable(c["blocks"])}}, owners=owners)
+        owners.update(dict.fromkeys(res, out_path))
         # Пустой конспект — признак сломанного протокола, а не молчания
         # модели: значит, служебные ярлыки в ответе не совпали с теми, что
         # ищет разборщик. Молча это не проходит, потому что конспект и список
@@ -1821,34 +1899,7 @@ def edit(work, chunks, agent, system, task, retries, log, only=None, jobs=1,
             if x.get("after_refusal"):
                 banned[k] = x.get("refused_by")
 
-    # Что уже отредактировано — тоже по блокам, а не по номерам файлов. Кусок,
-    # на котором правка оборвалась, считаем сделанным только до места обрыва.
-    ready, stuck = set(), {}
-    d = lpath(work, "ed", to)
-    if os.path.isdir(d):
-        for n in sorted(os.listdir(d)):
-            if not n.endswith(".json"):
-                continue
-            x = json.load(open(f"{d}/{n}", encoding="utf-8"))
-            bl = x.get("blocks") or []
-            at = x.get("stopped_at") or len(bl)
-            fp = x.get("src") or {}
-            # Считаем по `src`, а не по списку `blocks`. Имя файла — номер
-            # куска, а нарезка между прогонами меняется, и файл с тем же
-            # номером перезаписывается под другие блоки. Карты `src` и `edits`
-            # при этом сливаются со старыми, список `blocks` — заменяется. По
-            # нему выходило, что работа, сделанная при прежней нарезке, не
-            # сделана: на живой книге так теряло запись 201 блоков, и каждый
-            # запуск переделывал горстку кусков — а новая запись стирала
-            # предыдущую, и конца этому не было.
-            # Правка сделана по переводу; перевели заново — править надо снова.
-            if fp:
-                got = {i for i, f in fp.items() if f == fingerprint(raw.get(i, ""))}
-                ready |= got - set(bl[at:])
-            else:
-                ready.update(bl[:at])        # файлы прежних выпусков
-            for i in bl[at:]:
-                stuck[i] = x.get("model") or ""
+    ready, stuck = _edit_state(chunk_files(lpath(work, "ed", to)), raw)
 
     todo = []
     skipped = 0
@@ -2374,6 +2425,94 @@ def _parse_verify(out, want, must=None, size=None, snap=None):
     return verdicts, notes, fixes
 
 
+def _verify_inputs(work, by_index, orig, cur, to, full, only):
+    """Полный прочёс идёт по нынешним кускам, узкая сверка — по файлам замечаний."""
+    notes_by_id = {}
+    files = chunk_files(lpath(work, "ed", to))
+    if not full:
+        files.sort(key=lambda item: int(item[0].split(".")[0]))
+    for name, path in files:
+        idx = int(name.split(".")[0])
+        if not full and only and idx not in only:
+            continue
+        with open(path, encoding="utf-8") as stream:
+            edit = json.load(stream)
+        notes = (edit.get("notes") or "").strip()
+        if not has_notes(notes):
+            if not full:
+                continue
+            notes = ""
+        if not full:
+            ids = [i for i in orig if i in notes and i in cur]
+            if ids:
+                yield idx, sorted(ids, key=_id_key), notes
+            continue
+
+        # src сохраняет также блоки прежней нарезки. Замечания относятся
+        # к последней записи blocks, а у старых файлов бывает только номер.
+        blocks = edit.get("blocks")
+        src = edit.get("src") or {}
+        if blocks is None:
+            blocks = src or [b["id"] for b in by_index.get(idx, {}).get("blocks", [])]
+        for i in src:
+            notes_by_id.setdefault(i, "")
+        notes_by_id.update(dict.fromkeys(blocks, notes))
+
+    if not full:
+        return
+    for idx, chunk in by_index.items():
+        if only and idx not in only:
+            continue
+        ids = [b["id"] for b in translatable(chunk["blocks"])
+               if b["id"] in cur and b["id"] in notes_by_id]
+        if not ids:
+            continue
+        sources = dict.fromkeys(notes_by_id[i] for i in ids)
+        if len(sources) == 1:
+            notes = next(iter(sources))  # сохраняем исходный отпечаток при разделении
+        else:
+            # В старом файле могут остаться замечания к уже переправленному блоку.
+            notes = "\n".join(line for text in sources for line in text.splitlines()
+                              if any(i in line and notes_by_id[i] == text for i in ids))
+        yield idx, sorted(ids, key=_id_key), notes
+
+
+def _verification_state(files, full):
+    # При полной сверке один прежний файл может покрыть несколько новых кусков.
+    checked = set()
+    for name, path in files:
+        with open(path, encoding="utf-8") as stream:
+            data = json.load(stream)
+        idx = None if full else int(name.split(".")[0])
+        for i, fp in (data.get("src") or {}).items():
+            checked.add((idx, i, data.get("remark"), fp))
+    return checked
+
+
+def _verify_checker(work, orig, cur, to, full, files):
+    # Строки таблиц справочника — по оригиналам спорных блоков, см. split_ref.
+    rp = lpath(work, "scout.md", to)
+    ref_rows = split_ref(open(rp, encoding="utf-8").read())[1] \
+        if os.path.exists(rp) else []
+    name_rows = [r for r in ref_rows if r[2:3] and r[2] in ("CHARACTERS", "NAMES")]
+    checked = _verification_state(files, full)
+
+    def prepare(idx, ids, notes):
+        gaps = name_gaps(name_rows, {i: orig[i] for i in ids}, cur, to)
+        remark, shown, claims = claims_text(notes, gaps, ids)
+        key = None if full else idx
+        marks = {fingerprint(remark)}
+        # После разделения все замечания могут относиться к соседнему куску.
+        if full and not claims:
+            marks.add(fingerprint(""))
+        if all(any((key, i, mark, fingerprint(cur[i])) in checked for mark in marks)
+               for i in ids):
+            return None
+        return remark, shown, claims
+
+    return prepare, ref_rows
+
+
 def verify(work, chunks, agent, system, task, retries, log, only=None,
            fallback=None, to="", jobs=1, full=False, self_edit="allow"):
     """Сверка замечаний редактора с оригиналом.
@@ -2412,96 +2551,47 @@ def verify(work, chunks, agent, system, task, retries, log, only=None,
         x = json.load(open(p_, encoding="utf-8"))
         for k in x.get("tr", {}):
             whose[k] = x.get("model") or ""
-    # Строки таблиц справочника — по оригиналам спорных блоков, см. split_ref.
-    rp = lpath(work, "scout.md", to)
-    ref_rows = split_ref(open(rp, encoding="utf-8").read())[1] \
-        if os.path.exists(rp) else []
     os.makedirs(lpath(work, "vf", to), exist_ok=True)
     done = skipped = added = fixed = 0
     n_all = len(chunks)
     lock = threading.Lock()
     pair_tpl = lang.prompt("verify_pair")[0]
 
-    todo = [(int(n.split(".")[0]), ep)
-            for n, ep in chunk_files(lpath(work, "ed", to))
-            if not only or int(n.split(".")[0]) in only]
-    # По номерам, а не по возрасту файлов: очередь сверки читается по логу,
-    # и ручная правка какого-нибудь куска не тасует её.
-    todo.sort()
-
-    # Готовность считается заранее: сколько осталось, видно первой строкой
-    # этапа, а не выясняется по ходу. Куски, чьи отпечатки сошлись, в
-    # очередь не попадают вовсе.
-    # Строки имён — по оригиналам куска, как и прочие строки справочника.
-    name_rows = [r for r in ref_rows if r[2:3] and r[2] in ("CHARACTERS", "NAMES")]
-
-    def remark_of(idx, notes_txt, ids_):
-        """Замечания редактора плюс находки конвейера по именам куска:
-        (текст для отпечатка, текст для запроса, претензии, блоки)."""
-        gaps = name_gaps(name_rows, {i: orig[i] for i in ids_ if i in orig}, cur, to)
-        raw, shown, claims = claims_text(notes_txt, gaps, ids_)
-        must_ = sorted({c.split("#")[0] for c in claims}, key=_id_key)
-        return raw, shown, claims, must_
-
-    pend = []
-    for idx, ep in todo:
-        d = json.load(open(ep, encoding="utf-8"))
-        remark = (d.get("notes") or "").strip()
-        if not has_notes(remark):
-            if not full:
-                continue
-            remark = ""
-        ids_ = [i for i in orig if i in remark and i in cur]
-        if full:
-            ids_ = [b["id"] for b in ((by_index.get(idx) or {}).get("blocks")
-                                      or []) if b["id"] in cur]
-        if not ids_:
-            continue
-        remark = remark_of(idx, remark, ids_)[0]
-        op = f'{lpath(work, "vf", to)}/{idx:04d}.json'
-        if os.path.exists(op) and not only:
-            old = json.load(open(op, encoding="utf-8"))
-            if old.get("remark") == fingerprint(remark) and all(
-                    old.get("src", {}).get(i) == fingerprint(cur[i])
-                    for i in ids_):
-                skipped += 1
-                continue
-        pend.append((idx, ep))
-    todo = pend
+    files = chunk_files(lpath(work, "vf", to))
+    prepare, ref_rows = _verify_checker(work, orig, cur, to, full, [] if only else files)
+    todo = []
+    for item in _verify_inputs(work, by_index, orig, cur, to, full, only):
+        if prepare(*item) is None:
+            skipped += 1
+        else:
+            todo.append(item)
     if todo or skipped:
         log("  " + T("vf_todo", len(todo), skipped))
+
+    # Только полный прочёс заменяет результат по всему блоку. При узкой сверке
+    # в других файлах могут лежать ответы на другие замечания к нему.
+    result_files = collections.defaultdict(set)
+    if full and todo:
+        for _, path in files:
+            with open(path, encoding="utf-8") as stream:
+                data = json.load(stream)
+                for i in data.get("src") or {}:
+                    result_files[i].add(path)
+                for note in data.get("footnotes") or []:
+                    result_files[note["block"]].add(path)
 
     def one(item):
         nonlocal done, skipped, added, fixed
         if STOP.is_set():
             return
-        idx, ep = item
-        remark = (json.load(open(ep, encoding="utf-8")).get("notes") or "").strip()
-        if not has_notes(remark):
-            if not full:
-                return
-            remark = ""
-        # Адреса блоков — прямо из текста замечания: редактор помечает их
-        # идентификаторами. Замечание без адреса сверять не по чему — оно
-        # остаётся человеку, как и раньше.
+        idx, ids, notes = item
         out_path = f'{lpath(work, "vf", to)}/{idx:04d}.json'
         with lock:
-            ids = sorted((i for i in orig if i in remark and i in cur), key=_id_key)
-            if full:
-                blocks = (by_index.get(idx) or {}).get("blocks") or []
-                ids = sorted((b["id"] for b in blocks if b["id"] in cur),
-                             key=_id_key)
-            if not ids:
+            prepared = prepare(idx, ids, notes)
+            if prepared is None:
+                skipped += 1
                 return
-            remark, shown, claims, must = remark_of(idx, remark, ids)
-            # Сверка сделана по замечанию и по тексту; изменилось любое — снова.
-            if os.path.exists(out_path) and not only:
-                old = json.load(open(out_path, encoding="utf-8"))
-                if old.get("remark") == fingerprint(remark) and all(
-                        old.get("src", {}).get(i) == fingerprint(cur[i])
-                        for i in ids):
-                    skipped += 1
-                    return
+            remark, shown, claims = prepared
             snap = {i: cur[i] for i in ids}
         who = ((by_index.get(idx) or {}).get("label") or "—")[:24]
         row = _edit_row(agent, [f for f in _backups(fallback) if f is not agent],
@@ -2571,10 +2661,30 @@ def verify(work, chunks, agent, system, task, retries, log, only=None,
                "notes": "\n".join(lines),
                "footnotes": notes_,
                "edits": {i: {"old": snap[i], "new": v} for i, v in fixes.items()}}
-        _save(out_path, out)
         cost = f", ${meta['cost_usd']:.2f}" if meta.get("cost_usd") else ""
         counts = collections.Counter(k for k, _ in verdicts.values())
         with lock:
+            _save(out_path, out, replace_notes=want if full else None, remark=remark)
+            # При смене текста или сноски старая сверка блока уже не годится,
+            # даже если потом вернут прежний перевод или замечание.
+            annotated = {n["block"] for n in notes_}
+            paths = {p for i in ids for p in result_files.get(i, ()) if p != out_path}
+            for path in paths:
+                # При --jobs сосед мог обновить файл.
+                with open(path, encoding="utf-8") as stream:
+                    old = json.load(stream)
+                src = old.get("src") or {}
+                footnotes = old.get("footnotes") or []
+                removed = {n["block"] for n in footnotes} & want
+                stale = {i for i in want.intersection(src)
+                         if i in annotated or src[i] != out["src"][i]}
+                if not removed and not stale:
+                    continue
+                for i in removed | stale:
+                    src.pop(i, None)
+                old["footnotes"] = [n for n in footnotes if n["block"] not in want]
+                old.setdefault("saved", os.path.getmtime(path))
+                _save(path, old, keep=False, stamp=False)
             # Дальше по книге сверка идёт уже по исправленному тексту.
             cur.update(fixes)
             done += 1
@@ -2728,20 +2838,48 @@ def _lead(it):
     return f"{lead} — {t}"
 
 
+def _translation_notes(folder):
+    # Более свежий перевод отменяет прежние пояснения, даже если новых нет.
+    seen, notes = set(), {}
+    for name, path in reversed(chunk_files(folder)):
+        with open(path, encoding="utf-8") as stream:
+            data = json.load(stream)
+        tr = data.get("tr") or {}
+        notes[name] = [it for it in data.get("footnotes") or []
+                       if it["block"] not in tr or it["block"] not in seen]
+        seen.update(tr)
+    for name in sorted(notes):
+        yield from notes[name]
+
+
+def note_items(work, to, stages=("tr", "ed", "vf", "nt"), *, order=None):
+    """Актуальные пояснения по проходам до удаления повторов терминов."""
+    for sub in stages:
+        folder = lpath(work, sub, to)
+        if sub == "tr":
+            items = _translation_notes(folder)
+            if order is not None:
+                items = sorted((it for it in items if it["block"] in order),
+                               key=lambda it: order[it["block"]])
+            for item in items:
+                yield item, sub
+            continue
+        if not os.path.isdir(folder):
+            continue
+        key = "notes" if sub == "nt" else "footnotes"
+        for name in sorted(os.listdir(folder)):
+            if not name.endswith(".json"):
+                continue
+            with open(os.path.join(folder, name), encoding="utf-8") as stream:
+                for item in json.load(stream).get(key) or []:
+                    if order is None or item["block"] in order:
+                        yield item, sub
+
+
 def all_notes(work, order, to="", *, excluded=()):
     """Все сноски в порядке следования по книге, по одной на блок."""
     got, seen = {}, set()
-    src = []
-    for sub, key in (("tr", "footnotes"), ("ed", "footnotes"),
-                     ("vf", "footnotes"), ("nt", "notes")):
-        d = lpath(work, sub, to)
-        if not os.path.isdir(d):
-            continue
-        for n in sorted(os.listdir(d)):
-            if n.endswith(".json"):
-                src += [(it, sub) for it in
-                        json.load(open(f"{d}/{n}", encoding="utf-8")).get(key) or []]
-    for it, sub in src:
+    for it, sub in note_items(work, to, order=order):
         # Исключённый блок не должен занять термин раньше видимого пояснения.
         if it["block"] in excluded:
             continue
