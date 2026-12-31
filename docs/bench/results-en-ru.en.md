@@ -21,21 +21,52 @@ and reasoning effort produced two sets of three translations.
 passage and answer key (107 checks worth up to 250 points). Within each
 set of six runs, the translation prompts were byte-for-byte identical.
 
-![Translation quality and API cost. Ten configurations lie on the Pareto frontier. GPT-6.2 Astra Max has the highest mean score at 84.8.](quality-cost-2026-12-30.en.png)
+### Translation quality and cost
 
-The chart shows 46 configurations across 11 models. We omitted GPT-6 Astra
-and GPT-6 Sol for readability. The table includes all 54 configurations.
-Line colour identifies the model and marker shape indicates reasoning effort.
-The dashed orange line connects points on the Pareto frontier. For each of
-these points, no cheaper configuration on the chart has an equal or higher
-mean score.
+The charts show 38 configurations across nine models. For readability,
+we omitted GPT-6 Astra, GPT-6 Sol, GPT-5.6 Luna and GPT-6 Luna.
+The full table below includes all 54 configurations.
 
-The horizontal axis shows the estimated mean cost in US dollars to translate
-the passage on a logarithmic scale. We used the translator’s input, cached
-input and output token counts and the standard API rates from
+In the overview, solid lines represent GPT models and dashed lines represent
+Gemini models. Marker shape indicates reasoning effort. The dark dotted line
+connects the seven configurations on the Pareto frontier. For each of these
+points, no cheaper configuration on the chart has an equal or higher mean score.
+
+![Overview. Astra 6.2 Max has the highest mean score. Seven configurations lie on the Pareto frontier.](quality-cost-2026-12-30.en.png)
+
+### Models on the Pareto frontier
+
+| Model | Score out of 100 | Cost, USD |
+|---|---:|---:|
+| Terra 6.1 Medium | 68.4 | $0.047 |
+| Sol 6.1 Low | 68.7 | $0.108 |
+| Sol 6.2 Medium † | 74.7 | $0.116 |
+| Sol 6.1 XHigh | 77.5 | $0.316 |
+| Sol 6.1 Max | 79.1 | $0.445 |
+| Astra 6.2 XHigh | 80.3 | $0.725 |
+| Astra 6.2 Max | **84.8** | $1.611 |
+
+† Sol 6.2 Medium also judged all translations.
+
+All three charts use a linear cost scale. Each price is the estimated mean
+cost of translating the passage once, averaged over six runs. We used
+input, cached input and output token counts for the accepted translation
+of the main text and the standard API rates from
 [OpenAI](https://developers.openai.com/api/docs/pricing/) and
 [Google](https://ai.google.dev/gemini-api/docs/pricing) as of 31 December 2026.
 Output includes reasoning tokens. The estimates exclude judging costs.
+
+### Gemini and Codex
+
+Each line connects one model’s results in order of increasing reasoning
+effort. The labels on the right show each model’s highest mean score and
+the reasoning level that produced it.
+
+![Gemini. Gemini 4 Neon XHigh leads 15 configurations across four models with a mean score of 80.3.](quality-cost-2026-12-30-gemini.en.png)
+
+![Codex. GPT-6.2 Astra Max leads 23 configurations across five models with a mean score of 84.8.](quality-cost-2026-12-30-codex.en.png)
+
+### All 54 configurations
 
 The table shows the mean score over six runs and its 95% confidence interval
 for this passage, calculated using Student’s t-distribution. Area scores and
