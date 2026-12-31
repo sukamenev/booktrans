@@ -115,7 +115,7 @@ penalties and a ready row for the results table. The report's language is
 The benchmark version is in the key and in the report, three numbers X.Y.Z:
 Z — a wording clarified, verdicts unchanged; Y — text or checks changed, new
 runs needed; X — the scoring changed. Only results of one version and one
-judge are comparable. Results: [results-en-ru.md](results-en-ru.md); a row
+judge are comparable. Results: [results-en-ru.en.md](results-en-ru.en.md); a row
 is added by hand from the report.
 
 ## Check statistics

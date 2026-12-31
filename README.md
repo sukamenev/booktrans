@@ -684,7 +684,7 @@ comparable.
 Method, areas, key format, judge selection and the results table:
 [docs/bench/README.md](docs/bench/README.md) (Russian:
 [docs/bench/README.ru.md](docs/bench/README.ru.md)),
-[docs/bench/results-en-ru.md](docs/bench/results-en-ru.md).
+[docs/bench/results-en-ru.en.md](docs/bench/results-en-ru.en.md).
 
 ## What goes into the book
 
