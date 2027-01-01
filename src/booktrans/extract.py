@@ -868,7 +868,7 @@ def _flow_elements(root, index_roles):
     yield from visit(root)
 
 
-def _doc_blocks(root, styles, get_image, stats, index_roles=None, *, mark_auto_verse=False):
+def _doc_blocks(root, styles, get_image, stats, index_roles=None, *, mark_auto_verse=False, sources=None):
     """Блоки одного документа html или xhtml.
 
     Epub — это zip из таких документов, отдельный html — один такой
@@ -1048,6 +1048,8 @@ def _doc_blocks(root, styles, get_image, stats, index_roles=None, *, mark_auto_v
             kind = "p"
         if kind == "p" and poems.get(source) and not _only_cite(el):
             kind = "auto_verse" if mark_auto_verse else "verse"
+        if sources is not None and kind in ("subtitle", "p"):
+            sources.append((len(got), source, el))
         got.append((kind, text, links, ""))
     keep, moved = [], {}
     for i, (k, t, l, nid_, *sp) in enumerate(got):
@@ -1063,6 +1065,9 @@ def _doc_blocks(root, styles, get_image, stats, index_roles=None, *, mark_auto_v
             continue
         moved[i] = len(keep)
         keep.append((k, t, l, nid_, *sp))
+    if sources is not None:
+        # Для фильтров EPUB нужны контейнер и участок каждого уцелевшего блока.
+        sources[:] = [(moved[i], src, el) for i, src, el in sources if i in moved]
     # Если следующего блока нет, оставляем якорь на последнем тексте.
     anchors.update((a, i) for a, i in following.items() if i in moved)
     return keep, {a: moved[i] for a, i in anchors.items() if i in moved}
@@ -1083,6 +1088,81 @@ def _drop_hidden(node):
             if len(ch) and not _foreign_content(ch):
                 _drop_hidden(ch)
             prev = ch
+
+
+def _page_filter(root, got, roles, sources):
+    """Нет основного текста, страница служебная, причина сохранить её содержимое."""
+    plain = " ".join(_bare(x[1]) for x in got if x[0] in ("p", "auto_verse", "title")).strip()
+    # Оглавление не всегда подписано словом «Contents»: бывает страница
+    # сразу из «Chapter 1… Chapter 16». Примета — почти все блоки
+    # короткие и ведут в другие файлы книги. На живой книге такие
+    # «главы без содержания» уходили в перевод заголовками.
+    texty = [x for x in got if x[0] in ("p", "auto_verse", "title", "subtitle")]
+    linked = [x for x in texty
+              if any(not l.startswith("#") for l in (x[2] or ()))]
+    # Второй вид той же страницы: карта стилей превращает строки
+    # оглавления в заголовки, а ссылки на целые файлы разбор не хранит.
+    # Пять и больше коротких заголовков подряд без единого абзаца —
+    # оглавление, сколько бы ссылок ни уцелело.
+    heads_only = all(x[0] in ("title", "subtitle") for x in texty)
+    listing = (
+        not roles and len(texty) >= 5
+        and (len(linked) >= len(texty) * 0.8 or heads_only)
+        and all(len(_bare(x[1])) <= 60 for x in texty))
+    junk = listing or (JUNK_PAGE.match(plain) and len(plain.split()) < 120)
+    reason = None
+    if any(x[0] in ("verse", "auto_verse") for x in got):
+        reason = "verse"
+    elif not plain and not junk and _has_epigraph(got, sources):
+        reason = "epigraph"
+    elif junk and not listing and _contents_chapter(root, got, sources):
+        reason = "chapter"
+    return not plain, junk, reason
+
+
+def _has_epigraph(blocks, sources):
+    # Остальные подзаголовки могут быть, например, надписью на обложке.
+    return any(blocks[i][0] == "subtitle" and "epigraph" in el.get("class", "").lower()
+               for i, _, el in sources)
+
+
+def _contents_chapter(root, blocks, sources):
+    """Короткая глава вроде «Contents of the box» с прозой после заголовка."""
+    first = next((b for b in blocks if b[0] in ("title", "p", "auto_verse")), None)
+    if not first or first[0] != "title" or not re.match(r"contents\s+\w", _bare(first[1]), re.I):
+        return False
+
+    # Пункт списка и ссылка на целый файл после разбора выглядят как
+    # обычный абзац без ссылок. Проверяем текст вне ссылок в самом XHTML.
+    def outside_links(el):
+        if el.tag in ("a", XH + "a") and _href(el):
+            yield "\0"  # В тексте XML такого символа не бывает.
+            return
+        yield el.text or ""
+        for child in el:
+            yield from outside_links(child)
+            yield child.tail or ""
+
+    # Ссылка может охватывать целый абзац, а список — несколько участков.
+    items = {node for parent in root.iter()
+             if parent.tag in ("li", XH + "li") or (parent.tag in ("a", XH + "a") and _href(parent))
+             for node in parent.iter()}
+    number = r"(?:\d+|[ivxlcdm]+)"
+    label = re.compile(rf"(?:(?:pp?|page|chapter)\.?\s*)?{number}(?:\s*[-–—]\s*{number})?", re.I)
+    for i, source, el in sources:
+        if blocks[i][0] != "p" or source in items:
+            continue
+        parts = "".join(outside_links(el)).split("\0")
+        # «I <a>agree</a>.» — предложение, хотя I похоже на номер.
+        if len(parts) == 2 and parts[0].strip().isalpha() and parts[1].strip() in (".", "!", "?"):
+            return True
+        # Перед ссылкой может быть номер главы, после неё — страницы.
+        for part in parts:
+            if len(parts) > 1 and label.fullmatch(part.strip(" .:·…_\t\r\n")):
+                continue
+            if any(c.isalpha() for c in part):
+                return True
+    return False
 
 
 def _epub(path, styles=None, encoding=None, ask=None):
@@ -1185,27 +1265,12 @@ def _epub(path, styles=None, encoding=None, ask=None):
         roles = indexing.doc_roles(root)
         # Для фильтров страницы автоматически распознанные стихи остаются
         # абзацами, иначе смена роли может удалить уже доступную навигацию.
-        got, anchors = _doc_blocks(root, styles, get_image, stats, roles, mark_auto_verse=True)
-        plain = " ".join(_bare(x[1]) for x in got if x[0] in ("p", "auto_verse", "title")).strip()
-        # Оглавление не всегда подписано словом «Contents»: бывает страница
-        # сразу из «Chapter 1… Chapter 16». Примета — почти все блоки
-        # короткие и ведут в другие файлы книги. На живой книге такие
-        # «главы без содержания» уходили в перевод заголовками.
-        texty = [x for x in got if x[0] in ("p", "auto_verse", "title", "subtitle")]
-        linked = [x for x in texty
-                  if any(not l.startswith("#") for l in (x[2] or ()))]
-        # Второй вид той же страницы: карта стилей превращает строки
-        # оглавления в заголовки, а ссылки на целые файлы разбор не хранит.
-        # Пять и больше коротких заголовков подряд без единого абзаца —
-        # оглавление, сколько бы ссылок ни уцелело.
-        heads_only = all(x[0] in ("title", "subtitle") for x in texty)
-        junk = (JUNK_PAGE.match(plain) and len(plain.split()) < 120) or (
-            not roles and len(texty) >= 5
-            and (len(linked) >= len(texty) * 0.8 or heads_only)
-            and all(len(_bare(x[1])) <= 60 for x in texty))
-        # Только на отсеянных страницах проверяем, есть ли стихи вне навигации.
-        recover = (not plain or junk) and any(x[0] in ("verse", "auto_verse") for x in got)
-        if recover:
+        sources = []
+        got, anchors = _doc_blocks(root, styles, get_image, stats, roles,
+                                   mark_auto_verse=True, sources=sources)
+        empty, junk, reason = _page_filter(root, got, roles, sources)
+        # Восстанавливаем только авторские блоки вне навигации.
+        if (empty or junk) and reason:
             navs = [el for el in root.iter() if el.tag in ("nav", XH + "nav")]
             if navs:
                 # Пустой nav разделяет соседние участки текста. Повторный разбор
@@ -1214,29 +1279,26 @@ def _epub(path, styles=None, encoding=None, ask=None):
                     tail = nav.tail
                     nav.clear()
                     nav.tail = tail
-                body, targets = _doc_blocks(root, styles, get_image, stats.copy(),
-                                            indexing.doc_roles(root))
-                recover = any(x[0] == "verse" for x in body)
-                if recover:
+                sources = []
+                roles = indexing.doc_roles(root)
+                body, targets = _doc_blocks(root, styles, get_image, stats.copy(), roles, sources=sources)
+                # Заголовок Contents мог принадлежать самому nav.
+                body_empty, body_junk, reason = _page_filter(root, body, roles, sources)
+                if reason:
                     got, anchors = body, targets
-        if not plain and not recover:
-            # Страница без текста — не мусор, а вклейка или обложка: прежде
-            # она выбрасывалась целиком, и картинка пропадала из книги.
-            # Первая такая страница с единственной картинкой — обложка,
-            # если явной нет; остальные оставляют картинки блоками.
+                    empty, junk = body_empty, body_junk
+        skip_image = None
+        if empty and reason != "verse":
+            # Страница без прозы может быть вклейкой или обложкой. Даже
+            # при наличии эпиграфа не повторяем обложку в тексте.
             pics = [x for x in got if x[0] == "image"]
-            if pics and sec == 1 and len(pics) == 1 and cover is None:
-                first_cover = pics[0][1]
-                continue
-            skip = posixpath.basename(cover or "")
-            for kind, text, *rest in pics:
-                if text == skip:
-                    continue                 # обложка в теле второй раз не нужна
-                n += 1
-                blocks.append({"id": f"s{sec:02d}.b{n:04d}",
-                               "kind": "image", "text": text})
-            continue
-        if junk and not recover:
+            if sec == 1 and len(pics) == 1 and cover is None:
+                first_cover = skip_image = pics[0][1]
+            else:
+                skip_image = posixpath.basename(cover or "")
+            if reason != "epigraph":
+                got, anchors = pics, {}
+        elif junk and not reason:
             stats["junk_pages"] += 1
             continue
         at = {}
@@ -1244,6 +1306,8 @@ def _epub(path, styles=None, encoding=None, ask=None):
             at.setdefault(i, []).append(a)
         doc_blocks = []
         for i, (kind, text, lnk, note_id, *sp) in enumerate(got):
+            if kind == "image" and text == skip_image:
+                continue
             if kind == "auto_verse":
                 kind = "verse"
             n += 1

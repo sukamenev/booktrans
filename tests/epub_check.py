@@ -291,6 +291,17 @@ def main():
        not [b for b in blocks if "Chapter" in b.get("text", "")]
        and meta["_cleaned"]["junk_pages"] == 1,
        (meta["_cleaned"], [b["text"][:16] for b in blocks]))
+    # Эпиграф не должен менять выбор обложки в пользу логотипа.
+    with zipfile.ZipFile(src) as original, zipfile.ZipFile(os.path.join(d, "first.epub"), "w") as out:
+        for name in original.namelist():
+            data = original.read(name)
+            if name == "p1.xhtml":
+                data = data.replace(b"</body>", b'<p class="epigraph">Motto</p></body>')
+            out.writestr(name, data)
+    _, first, cover, _ = E.read_book(os.path.join(d, "first.epub"))
+    ok("обложка с эпиграфом не задвоена, вклейка сохранена",
+       cover == OTHER and [b["text"] for b in first] == ["Motto"] + [b["text"] for b in blocks],
+       first)
     shutil.rmtree(d, ignore_errors=True)
 
     print(f"\nслучаев: {seen}   с расхождениями: {bad}")
