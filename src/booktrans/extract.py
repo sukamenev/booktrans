@@ -1405,13 +1405,21 @@ def _fb2(path, encoding=None, ask=None):
         blocks[start:] = [("note", t, lk, a) for k, t, lk, a in blocks[start:]
                           if k in ("p", "subtitle", "verse")]
 
-    out, n, cur = [], 0, 0
-    for kind, text, lk, anchor, *sp in blocks:
+    # Вступление до первого заголовка получает s00. Главы и книги
+    # без заголовков сохраняют прежнюю нумерацию с s01.
+    out, n = [], 0
+    cur = 0 if any(b[0] == "title" for b in blocks) else 1
+    intro = {}
+    note_ids = {b[3] for b in blocks if b[0] == "note"} if cur == 0 else set()
+    for pos, (kind, text, lk, anchor, *sp) in enumerate(blocks, 1):
         if kind == "title":
             cur += 1
             n = 0
         n += 1
-        blk = {"id": f"s{cur or 1:02d}.b{n:04d}", "kind": kind, "text": text}
+        # Адрес сноски может выглядеть как номер блока вступления.
+        while cur == 0 and f"s00.b{n:04d}" in note_ids:
+            n += 1
+        blk = {"id": f"s{cur:02d}.b{n:04d}", "kind": kind, "text": text}
         if lk:
             blk["links"] = lk
         if anchor and kind == "note":
@@ -1419,6 +1427,16 @@ def _fb2(path, encoding=None, ask=None):
         if sp and sp[0]:
             blk["spans"] = sp[0]
         out.append(blk)
+        if cur == 0 and f"s01.b{pos:04d}" not in note_ids:
+            intro[f"#s01.b{pos:04d}"] = "#" + blk["id"]
+        elif cur == 1 and intro:
+            # Занятый первой главой номер не перенаправляем во вступление.
+            intro.pop("#" + blk["id"], None)
+
+    if intro:
+        for b in out:
+            if "links" in b:
+                b["links"] = [intro.get(url, url) for url in b["links"]]
     _prune_links(out)
 
     images, cover_bytes = {}, None
