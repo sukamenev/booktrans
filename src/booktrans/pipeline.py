@@ -2536,7 +2536,7 @@ def _verify_checker(work, orig, cur, to, full, files):
         if all(any((key, i, mark, fingerprint(cur[i])) in checked for mark in marks)
                for i in ids):
             return None
-        return remark, shown, claims
+        return remark, shown, claims, gaps
 
     return prepare, ref_rows
 
@@ -2619,7 +2619,7 @@ def verify(work, chunks, agent, system, task, retries, log, only=None,
             if prepared is None:
                 skipped += 1
                 return
-            remark, shown, claims = prepared
+            remark, shown, claims, gaps = prepared
             snap = {i: cur[i] for i in ids}
         who = ((by_index.get(idx) or {}).get("label") or "—")[:24]
         row = _edit_row(agent, [f for f in _backups(fallback) if f is not agent],
@@ -2677,6 +2677,13 @@ def verify(work, chunks, agent, system, task, retries, log, only=None,
         if res is None:
             return
         verdicts, notes_, fixes = res
+        if full and fixes and gaps:
+            # Исправленное имя больше не даст замечания при продолжении.
+            # Оставшиеся уже разобраны, только если правка не потеряла
+            # другое имя. Номера претензий при этом могли сдвинуться.
+            after = name_gaps(ref_rows, {i: orig[i] for i in ids}, {**snap, **fixes}, to)
+            if all(pair in gaps.get(i, ()) for i, pairs in after.items() for pair in pairs):
+                remark = claims_text(notes, after, ids)[0]
         kinds = {"author": T("vf_author"), "translation": T("vf_fixed"),
                  "dismiss": T("vf_dismissed"), "unsure": T("vf_unsure")}
         lines = [f"{c}: {kinds[verdicts[c][0]]} {verdicts[c][1]}".strip()
