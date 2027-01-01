@@ -989,7 +989,9 @@ Hebrew and Arabic tables, plus East Asian `shift_jis`, `euc_jp`, `gb18030`,
 --model ID            model for every pass
 --scout / --translator / --editor / --verifier ID   model for one pass
 --bench [DIR]         benchmark the translator on the built-in text (or a set in DIR); no book needed
---bench-runs N        how many times to translate and judge the benchmark text; the mean is reported (default 3)
+--bench-runs N        number of translations (default 3)
+--judge-runs N        target number of judgments per translation (default 1)
+--translator none     with --bench, judge only the translations already saved in -w
 --bench-stats [VER]   pass rate of every benchmark check over finished runs here (or in -w); VER: exact key version(s), comma-separated; "1.4." takes the whole 1.4.N branch
 --judge ID            judge model for the benchmark (default codex:gpt-6.2-sol:medium, backup claude:claude-opus-5-5:medium)
 --agent NAME          agent: claude|agy|codex|opencode|openrouter|openai|cmd

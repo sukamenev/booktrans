@@ -220,7 +220,8 @@ def parser(ui):
     # Бенчмарк: без книги, с встроенным текстом; «-» — набор по умолчанию.
     ap.add_argument("--bench", nargs="?", const="-", metavar="DIR", help=T("h_bench"))
     ap.add_argument("--judge", help=T("h_judge"))
-    ap.add_argument("--bench-runs", type=int, default=3, help=T("h_bench_runs"))
+    ap.add_argument("--bench-runs", type=int, help=T("h_bench_runs"))
+    ap.add_argument("--judge-runs", type=int, help=T("h_judge_runs"))
     ap.add_argument("--bench-stats", nargs="?", const="-", metavar="VER",
                     help=T("h_bench_stats"))
     ap.add_argument("--full-verify", action=argparse.BooleanOptionalAction,
@@ -292,6 +293,18 @@ def main():
                      ", ".join(f"{k} {a}→{b}" for k, (a, b) in
                                sorted(tune.CHANGED.items()))))
     log("")
+
+    saved = (args.translator or "").strip().lower() == "none"
+    off = (args.judge or "").strip().lower() == "none"
+    if args.judge_runs is not None and (not args.bench or args.judge_runs < 1 or off
+                                        or args.check or args.bench_stats):
+        ap.error(T("bench_bad_count"))
+    if saved and (not args.bench or not args.work or off or args.bench_runs is not None
+                  or args.check or args.bench_stats):
+        ap.error(T("bench_bad_saved"))
+    if args.bench and not saved and any(x.strip().lower() == "none"
+                                        for x in (args.translator or "").split(",")):
+        ap.error(T("bench_bad_saved"))
 
     if args.check:
         log(T("doc_head"))
