@@ -602,7 +602,7 @@ def _html(path, styles=None, encoding=None, ask=None):
     _link_inside(blocks)
     _link_inside(blocks)
     _prune_links(blocks)
-    if not [b for b in blocks if b["kind"] in ("p", "verse")]:
+    if not any(b["kind"] in ("p", "verse", "table") for b in blocks):
         raise BadBook(f"в {os.path.basename(path)} нет текста — похоже, "
                       "страница целиком из картинок или скриптов")
     return meta, blocks, None, images
@@ -1219,7 +1219,10 @@ def _epub(path, styles=None, encoding=None, ask=None):
                 recover = any(x[0] == "verse" for x in body)
                 if recover:
                     got, anchors = body, targets
-        if not plain and not recover:
+        # Таблица сама может составлять главу. В plain её не включаем,
+        # чтобы текст ячеек не влиял на распознавание оглавления.
+        tables_only = got and all(x[0] == "table" for x in got)
+        if not plain and not recover and not tables_only:
             # Страница без текста — не мусор, а вклейка или обложка: прежде
             # она выбрасывалась целиком, и картинка пропадала из книги.
             # Первая такая страница с единственной картинкой — обложка,
@@ -1283,7 +1286,7 @@ def _epub(path, styles=None, encoding=None, ask=None):
     if lost and not blocks:
         raise BadBook("ни одна глава epub не прочиталась:\n  "
                       + "\n  ".join(lost[:5]))
-    if not [b for b in blocks if b["kind"] in ("p", "verse")]:
+    if not any(b["kind"] in ("p", "verse", "table") for b in blocks):
         raise BadBook(
             f"в {os.path.basename(path)} нет текста — похоже, книга целиком "
             f"состоит из картинок (найдено изображений: {len(images)}). "
