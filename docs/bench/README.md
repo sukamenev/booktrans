@@ -101,6 +101,43 @@ the network the report records the endpoint:
 `openai@router.bynara.id:glm-5.3:medium`; one model at two routers is two
 different measurements.
 
+## Repeat judgments
+
+To see how consistently a judge scores the same translation, ask it to
+evaluate each draft several times.
+
+```bash
+booktrans --bench --to ru -w sample.work --bench-runs 3 --judge codex:gpt-6.2-sol:medium
+booktrans --bench --to ru -w sample.work --translator none --judge codex:gpt-6.2-sol:medium --judge-runs 3
+```
+
+The first command translates the text three times and judges each draft
+once. The second brings each draft up to three judgments. With complete
+answers that takes six more calls. Running the second command again takes
+no further calls.
+
+With `--translator none`, point `-w` at the series directory and omit
+`--bench-runs`. The benchmark reads all available drafts in the `runN`
+directories and lists skipped runs. It shows how many judgments are
+needed before judging starts. Changing the judge or input starts a
+separate series. Older judgments without a checksum stay on disk and do
+not count toward the target.
+
+With `--judge-runs` or `--translator none`, each run keeps its judgments in
+`runN/<language>/judgments/`. When a series starts, a compatible judgment
+from the regular `bench.json` is copied there once. Replacing that file
+later leaves the series intact. Changing the server port or API path
+starts a separate series.
+
+Regular runs and `--bench-stats` read only regular results. If you start
+with `--judge-runs 1` and then run a regular benchmark in the same directory,
+the regular run can call the judge again.
+
+The `judgments-*.md` and `judgments-*.json` reports in the series directory
+show pass rates for checks where verdicts disagree. Each translation has
+equal weight. A backup judge's answer counts toward the target. Scores
+are grouped by judge. For a single judge, specify one model in `--judge`.
+
 ## What comes out
 
 A work directory `benchmark-en-ru-<provider-model-effort>-<date_time>.work`

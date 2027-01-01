@@ -19,8 +19,10 @@
 """
 import argparse
 import concurrent.futures as cf
+import contextlib
 import datetime
 import glob
+import hashlib
 import json
 import os
 import re
@@ -28,8 +30,11 @@ import sys
 import time
 import urllib.parse
 import zlib
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional
 
-from . import agent as agent_mod, lang, pipeline
+from . import agent as agent_mod, extract, lang, pipeline
 from .build import release_version
 from .models import Models, family, parse_chain
 from .run import Run, locked
@@ -51,7 +56,6 @@ def pack(src_dir, out):
     data = {n: open(os.path.join(src_dir, n), encoding="utf-8").read()
             for n in (TEXT, KEY)}
     key = parse_key(data[KEY])              # битый ключ не упаковываем
-    from . import extract
     _, blocks, _, _ = extract.read_book(os.path.join(src_dir, TEXT))
     far = penalty_max_index(key)
     if far > len(blocks):                   # ключ ссылается на блок, которого нет в тексте
@@ -426,7 +430,7 @@ def _money(x):
 
 
 def _mins(sec):
-    return f"{sec / 60:.1f}"
+    return f"{sec / 60:.1f}" if sec is not None else "—"
 
 
 def table_row(r):
@@ -486,16 +490,31 @@ def mean(xs):
 def _file_log(path):
     """Лог прогона — в файл: три перевода идут разом, и в общем логе их
     строки перемешались бы; в общий лог уходят только итоги."""
-    f = open(path, "a", encoding="utf-8")
-
     def log(msg="", end="\n"):
-        f.write(msg + end)
-        f.flush()
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(msg + end)
     return log
 
 
+def _check_blocks(key, blocks):
+    ids = {b["id"] for b in blocks}
+    missing = [c["id"] for c in key["checks"]
+               for b in c["blocks"] if not any(i.endswith("." + b) for i in ids)]
+    if missing:
+        sys.exit(T("bench_key_blocks", ", ".join(sorted(set(missing))[:8])))
+
+
+@dataclass
+class Draft:
+    work: str
+    blocks: list
+    translation: dict
+    translator: dict
+    translation_time: Optional[float] = None
+
+
 def _one(args, models, bench, work, who, log, main):
-    """Один прогон: перевод штатным проходом, суд, счёт. -> словарь итога."""
+    """Штатный прогон с возобновлением по версии ключа."""
     key, T = bench["key"], lang.T
     os.makedirs(work, exist_ok=True)
     done = pipeline.lpath(work, "bench.json", args.to)
@@ -506,22 +525,35 @@ def _one(args, models, bench, work, who, log, main):
         if r.get("key", {}).get("version") == key["version"]:
             main("  " + T("bench_run_kept", os.path.basename(work), f"{r['score']['score']:.1f}"))
             return dict(r, key=key)
+    with locked(work, sys.argv[1:]):
+        started = time.time()
+        draft = _translate(args, models, bench, work, log, main)
+        if draft is None:
+            return _failed(args, bench, key, work, models.first("translator"),
+                           time.time() - started, who, main)
+        if not who:
+            return None
+        _, evaluate = _request(args, bench, draft, log, main, who=who)
+        return evaluate(done)
+
+
+def _translate(args, models, bench, work, log, main):
+    """Черновик одного прогона. Только срыв модели даёт ноль."""
     book = os.path.join(work, "bench.fb2")
     with open(book, "w", encoding="utf-8") as f:
         f.write(bench["text"])
     a = _args_for(args, book)
     t0 = time.time()
-    with locked(work, sys.argv[1:]):
-        pipeline.note_version(work)
-        r = Run(a, work, log, models, ["translate"])
-        r.book()
-        r.user_prompt()
-        r.merge_meta()
-        r.measure()
-        if len(r.chunks) != 1:
-            sys.exit(T("bench_chunks", len(r.chunks)))
-        pipeline.FAULT.kind = None
-        ok = r.step_translate()
+    pipeline.note_version(work)
+    r = Run(a, work, log, models, ["translate"])
+    r.book()
+    r.user_prompt()
+    r.merge_meta()
+    r.measure()
+    if len(r.chunks) != 1:
+        sys.exit(T("bench_chunks", len(r.chunks)))
+    pipeline.FAULT.kind = None
+    ok = r.step_translate()
     t_tr = time.time() - t0
     files = pipeline.chunk_files(pipeline.lpath(work, "tr", args.to))
     # Несделанный кусок конвейер пропускает, и шаг перевода может закончиться
@@ -531,17 +563,11 @@ def _one(args, models, bench, work, who, log, main):
     # Сбой роутера или лимит — не её вина, и прогон не в счёт.
     if not ok or not files:
         if getattr(pipeline.FAULT, "kind", None) == "model":
-            return _failed(args, bench, key, work, models.first("translator"),
-                           t_tr, who, main)
+            return None
         sys.exit(T("bench_unfinished"))
     tr_json = json.load(open(files[-1][1], encoding="utf-8"))
-    tr, footnotes = tr_json.get("tr", {}), tr_json.get("footnotes", [])
     blocks = r.chunks[0]["blocks"]
-    ids = {b["id"] for b in blocks}
-    missing = [c["id"] for c in key["checks"]
-               for b in c["blocks"] if not any(i.endswith("." + b) for i in ids)]
-    if missing:
-        sys.exit(T("bench_key_blocks", ", ".join(sorted(set(missing))[:8])))
+    _check_blocks(bench["key"], blocks)
     translator = models.first("translator")
     # Имя модели в файле куска бывает пустым (haiku у claude): в лог и отчёт
     # тогда идёт имя из ключа --translator.
@@ -549,52 +575,83 @@ def _one(args, models, bench, work, who, log, main):
         tr_json["model"] = _who(translator)["model"]
     main("  " + T("bench_run_translated", os.path.basename(work), _mins(t_tr),
                   agent_mod.label(tr_json)))
-    if not who:
-        return None
+    return Draft(work, blocks, tr_json, dict(_who(translator), model=tr_json["model"]), t_tr)
 
+
+def _request(args, bench, draft, log, main, *, who=None, models=None, previous=()):
+    """Один и тот же запрос для всех независимых оценок черновика."""
+    key = bench["key"]
+    work, blocks, tr_json = draft.work, draft.blocks, draft.translation
+    translator, t_tr = draft.translator, draft.translation_time
+    tr, footnotes = tr_json.get("tr", {}), tr_json.get("footnotes", [])
     code_pen = code_checks(blocks, tr, key["source"], args.to)
     # Лишние заходы за ответом по форме — тоже изъян модели: кусок стоил
     # конвейеру вдвое-втрое дороже, чем у той, что отвечает с первого раза.
     code_pen += [("RETRY", "s01", f"attempt {n}")
                  for n in range(2, int(tr_json.get("attempts") or 1) + 1)]
-    log("")
-    log(f"=== {T('bench_judging', agent_mod.label(who[0]))} ===")
     system = "\n\n---\n\n".join(x for x in (
         judge_system(key, args.to, args.ui),
         lang.prompt("units")[0],
         (lang.prompt("sys_rules")[0] + "\n\n" + lang.rules(args.to))
         if lang.rules(args.to) else "") if x)
     prompt = judge_prompt(key, blocks, tr, footnotes)
-    t1 = time.time()
-    (verdicts, pens, remarks), meta, _ = pipeline._chain_run(
-        who, system, prompt, args.retries, lambda out: parse_verdict(out, key), log)
-    t_j = time.time() - t1
-    pens = pens + code_pen
-    s = score(key, verdicts, pens)
-    judge = _who(who[0])
-    if meta.get("model"):
-        judge = dict(judge, model=meta["model"], effort=meta.get("effort") or judge["effort"])
-    result = {
-        "score": s, "key": key, "set": bench["name"], "to": args.to,
-        "date": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
-        "booktrans": release_version(),
-        "translator": dict(_who(translator), model=tr_json.get("model") or _who(translator)["model"]),
-        "judge": judge, "verdicts": verdicts, "penalties": pens, "remarks": remarks,
-        "code_checks": code_pen, "footnotes": len(footnotes),
-        "attempts": int(tr_json.get("attempts") or 1),
-        "cost": {"translate": tr_json.get("cost_usd"), "judge": meta.get("cost_usd")},
-        # Токены — когда агент их сообщает. У agy бывает счётчик токенов
-        # без цены, поэтому в отчёте может быть расход токенов без суммы.
-        "tokens": {"translate": tr_json.get("tokens"), "judge": meta.get("tokens")},
-        "time": {"translate": t_tr, "judge": t_j}, "work": work,
-    }
-    out_json = pipeline.lpath(work, "bench.json", args.to)
-    json.dump(_slim(result), open(out_json, "w", encoding="utf-8"),
-              ensure_ascii=False, indent=1)
-    main("  " + T("bench_run_judged", os.path.basename(work), f"{s['score']:.1f}",
-                  len(key["checks"]) - sum(1 for v in verdicts.values() if v[0]),
-                  -sum(s["penalty"].values())))
-    return result
+    data = json.dumps([bench["name"], args.to, system, prompt, key, code_pen], sort_keys=True)
+    fingerprint = hashlib.sha256(data.encode()).hexdigest()
+    if who is None:
+        # В tr иногда нет имени модели. Отчёту доверяем только для того же входа.
+        for old in previous:
+            if old.get("compatibility", {}).get("input") != fingerprint:
+                continue
+            model = old["translator"]["model"]
+            if model != "?" and translator["model"] in ("?", model):
+                translator = old["translator"]
+                t_tr = old["time"]["translate"]
+                break
+        if translator["model"] == "?" and args.self_edit == "never":
+            raise ValueError(T("bench_unknown"))
+        who, _ = judges(args, models, argparse.Namespace(**translator))
+    chain = [_who(a) for a in who]
+    # Шаблон команды и аргументы агента могут содержать секреты.
+    for entry in chain:
+        options = {"cmd": args.agent_cmd, "agy": getattr(args, "agy_args", [])}.get(entry["provider"])
+        if entry["provider"] == "openai":
+            options = agent_mod.openai_url().rstrip("/")
+        if options:
+            entry["options"] = hashlib.sha256(json.dumps(options).encode()).hexdigest()
+    signature = {"input": fingerprint, "chain": chain}
+
+    def evaluate(path):
+        log("")
+        log(f"=== {T('bench_judging', agent_mod.label(who[0]))} ===")
+        t1 = time.time()
+        (verdicts, pens, remarks), meta, _ = pipeline._chain_run(
+            who, system, prompt, args.retries, lambda out: parse_verdict(out, key), log)
+        t_j = time.time() - t1
+        pens = pens + code_pen
+        s = score(key, verdicts, pens)
+        judge = _who(who[meta.get("chain_index", 0)])
+        if meta.get("model"):
+            judge = dict(judge, model=meta["model"], effort=meta.get("effort") or judge["effort"])
+        result = {
+            "score": s, "key": key, "set": bench["name"], "to": args.to,
+            "date": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "booktrans": release_version(),
+            "translator": translator, "compatibility": signature,
+            "judge": judge, "verdicts": verdicts, "penalties": pens, "remarks": remarks,
+            "code_checks": code_pen, "footnotes": len(footnotes),
+            "attempts": int(tr_json.get("attempts") or 1),
+            "cost": {"translate": tr_json.get("cost_usd"), "judge": meta.get("cost_usd")},
+            # Токены — когда агент их сообщает. У agy бывает счётчик токенов
+            # без цены, поэтому в отчёте может быть расход токенов без суммы.
+            "tokens": {"translate": tr_json.get("tokens"), "judge": meta.get("tokens")},
+            "time": {"translate": t_tr, "judge": t_j}, "work": work,
+        }
+        pipeline._save(str(path), _slim(result), keep=False, stamp=False)
+        main("  " + T("bench_run_judged", os.path.basename(work), f"{s['score']:.1f}",
+                      len(key["checks"]) - sum(1 for v in verdicts.values() if v[0]),
+                      -sum(s["penalty"].values())))
+        return result
+    return signature, evaluate
 
 
 def _failed(args, bench, key, work, translator, t_tr, who, main):
@@ -634,6 +691,165 @@ def _slim(r):
                         "areas": k["areas"], "max": k["max"]})
 
 
+def _saved(args, bench, sub):
+    """Без Run.book и step_translate: ни записи исходника, ни перевода заголовков."""
+    source = sub / "bench.fb2"
+    if source.read_text(encoding="utf-8") != bench["text"].replace("\r\n", "\n"):
+        raise ValueError(T("bench_wrong_source"))
+    _, blocks, _, _ = extract.read_book(str(source))
+    # Перевод уже сделан одним куском. Текущий --chunk-words к нему не относится.
+    blocks = [b for b in blocks if not b.get("index")]
+    _check_blocks(bench["key"], blocks)
+    files = pipeline.chunk_files(str(sub / args.to / "tr"))
+    if not files:
+        raise ValueError(T("bench_bad_draft", args.to))
+    tr = json.loads(Path(files[-1][1]).read_text(encoding="utf-8"))
+    needed = {b["id"]: pipeline.fingerprint(b["text"]) for b in pipeline.translatable(blocks)}
+    text = tr.get("tr", {})
+    notes = tr.get("footnotes", [])
+    if (not needed or any(not text.get(i, "").strip() for i in needed)
+            or any(tr.get("src", {}).get(i, fp) != fp for i, fp in needed.items())
+            or not isinstance(notes, list)
+            or any(n.get("block") not in text or not n.get("text", "").strip() for n in notes)):
+        raise ValueError(T("bench_bad_draft", args.to))
+    info = {"provider": "?", "model": tr.get("model") or "?", "effort": ""}
+    return Draft(str(sub), blocks, tr, info)
+
+
+def _history(folder, signature, records, primary):
+    """Снимок штатного вердикта нужен только при первом обращении к серии."""
+    matches = [(p, r) for p, r in records if r.get("compatibility") == signature]
+    if not matches and primary.get("compatibility") == signature and not primary.get("failed"):
+        path = folder / f"{time.time_ns()}.json"
+        pipeline._save(str(path), primary, keep=False, stamp=False)
+        matches.append((path, primary))
+    return matches
+
+
+def _repeat(args, models, bench, root, log, n=None):
+    target = args.judge_runs or 1
+    if n is None:
+        subs = sorted((p for p in root.glob("run*") if p.is_dir()
+                       and re.fullmatch(r"run[1-9][0-9]*", p.name)), key=lambda p: int(p.name[3:]))
+    else:
+        subs = [root / f"run{i+1}" for i in range(n)]
+    plans, errors, failed = {}, {}, []
+
+    def prepare(sub):
+        folder = sub / args.to
+        primary = folder / "bench.json"
+        old = json.loads(primary.read_text(encoding="utf-8")) if primary.exists() else {}
+        history = folder / "judgments"
+        failure = history / "failed.json"
+        trace = _file_log(sub / "bench.log")
+        if not n or pipeline.chunk_files(str(folder / "tr")):
+            draft = _saved(args, bench, sub)
+        else:
+            version = bench["key"]["version"]
+            if old.get("failed") and old["key"]["version"] == version:
+                return None
+            if failure.exists() and json.loads(failure.read_text(encoding="utf-8"))["version"] == version:
+                return None
+            draft = _translate(args, models, bench, str(sub), trace, log)
+            if draft is None:
+                pipeline._save(str(failure), {"version": version}, keep=False, stamp=False)
+                log(T("bench_run_model_failed", sub.name))
+                return None
+        records = [(p, json.loads(p.read_text(encoding="utf-8")))
+                   for p in sorted(history.glob("[0-9]*.json"))]
+        sig, evaluate = _request(args, bench, draft, trace, log, models=models,
+                                 previous=[r for _, r in records] + [old])
+        return evaluate, _history(history, sig, records, old)[:target]
+
+    def judge(sub):
+        evaluate, records = plans[sub]
+        folder = sub / args.to / "judgments"
+        for _ in range(len(records), target):
+            path = folder / f"{time.time_ns()}.json"
+            records.append((path, evaluate(path)))
+
+    def collect(jobs):
+        for sub, future in jobs.items():
+            try:
+                result = future.result()
+            except (Exception, SystemExit) as e:
+                # Ответ поставщика может содержать закрытый адрес или параметры запроса.
+                errors[sub.name] = T("bench_judge_error", type(e).__name__) if sub in plans else str(e)
+                log("  " + T("bench_run_failed", sub.name, str(e)))
+            else:
+                yield sub, result
+
+    # Держим замки от чтения черновиков до сохранения последнего ответа.
+    with contextlib.ExitStack() as locks, cf.ThreadPoolExecutor(n) as pool:
+        for sub in subs:
+            if n:
+                sub.mkdir(exist_ok=True)
+            locks.enter_context(locked(str(sub), sys.argv[1:]))
+        for sub, plan in collect({sub: pool.submit(prepare, sub) for sub in subs}):
+            if plan is None:
+                failed.append(sub.name)
+            else:
+                plans[sub] = plan
+        ready = sum(len(records) for _, records in plans.values())
+        log(T("bench_plan", len(plans), ready, target * len(plans) - ready))
+        if not plans and not failed:
+            sys.exit(T("bench_unfinished"))
+        list(collect({sub: pool.submit(judge, sub) for sub in plans}))
+
+    runs = {sub.name: records for sub, (_, records) in plans.items()}
+    report, lines = _summary(bench["key"], runs, target, failed, errors)
+    name = root / f"judgments-{args.to}-{time.time_ns()}"
+    pipeline._save(str(name) + ".json", report, keep=False, stamp=False)
+    Path(str(name) + ".md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    for line in lines:
+        log(line)
+    log(T("bench_saved", str(name) + ".md", str(name) + ".json"))
+    return int(bool(errors))
+
+
+def _summary(key, runs, target, failed, errors):
+    groups = {}
+    for name, records in runs.items():
+        for path, r in records:
+            groups.setdefault(_spec(r["judge"]), {}).setdefault(name, []).append((path, r))
+    count = sum(map(len, runs.values()))
+    total = len(runs) * target
+    report = dict(target=target, completed=count, expected=total, failed=failed,
+                  errors=errors, judges={})
+    lines = [T("bench_coverage", count, total, len(failed))]
+    if errors or failed or count < total:
+        lines.append(T("bench_partial"))
+    lines.extend(T("bench_run_failed", name, msg) for name, msg in errors.items())
+    if len(groups) > 1:
+        lines.append(T("bench_mixed"))
+    for judge, drafts in groups.items():
+        lines.extend(["", "## " + judge])
+        rows = {}
+        means = [0] * len(failed)
+        for name, records in drafts.items():
+            scores = [r["score"]["score"] for _, r in records]
+            avg = sum(scores) / len(scores)
+            means.append(avg)
+            changes = {}
+            for c in key["checks"]:
+                hits = sum(r["verdicts"][c["id"]][0] for _, r in records)
+                if 0 < hits < len(scores):
+                    changes[c["id"]] = dict(text=c["text"], passed=hits, total=len(scores))
+            rows[name] = dict(scores=scores, mean=avg, min=min(scores), max=max(scores),
+                              inconsistent=changes, files=[str(p) for p, _ in records])
+            spread = T("bench_spread", f"{min(scores)}–{max(scores)}", len(changes))
+            lines.append(f"- {name} ({len(scores)}): {scores} → {avg:.1f}, "
+                         + (spread if len(scores) > 1 else "—"))
+            for cid, c in changes.items():
+                lines.append(f"  - {cid} {c['passed']}/{c['total']} {c['text']}")
+        report["judges"][judge] = dict(mean=mean(means), runs=rows)
+        lines.append(T("bench_average", mean(means)))
+    if failed and not groups:
+        report["mean"] = 0
+        lines.append(T("bench_average", 0))
+    return report, lines
+
+
 def run(args, log):
     """Весь бенчмарк: рабочая папка, N прогонов перевода и суда, среднее,
     отчёт. Прогоны идут разом, каждый пишет свой лог в своей папке."""
@@ -647,6 +863,8 @@ def run(args, log):
                  f"{', '.join(lang.available_langs())}")
     models = Models(args, log)
     models.check()
+    if (args.translator or "").strip().lower() == "none":
+        return _repeat(args, models, bench, Path(args.work), log)
     translator = models.first("translator")
     who, dropped = judges(args, models, translator)
     for d in dropped:
@@ -660,7 +878,9 @@ def run(args, log):
     base = f"benchmark-{key['source']}-{args.to}-{tag}-{stamp}"
     work = args.work or base + ".work"
     os.makedirs(work, exist_ok=True)
-    n = max(1, int(args.bench_runs or 1))
+    n = 3 if args.bench_runs is None else max(1, args.bench_runs)
+    if args.judge_runs is not None:
+        return _repeat(args, models, bench, Path(work), log, n)
     log("")
     log("  " + T("bench_start", bench["name"], key["version"],
                  agent_mod.label(translator),

@@ -1499,6 +1499,8 @@ def _chain_run(who, system, prompt, retries, parse, log):
                 # самоправка, слепая к своим калькам.
                 if refused:
                     meta = dict(meta, after_refusal=True, refused_by=refused)
+                if k:
+                    meta = dict(meta, chain_index=k)
                 return got, meta, dt
             except (Refused, RuntimeError, Fatal) as e:
                 m = getattr(a, "model", None)
