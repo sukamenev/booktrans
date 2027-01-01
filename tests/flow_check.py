@@ -519,6 +519,85 @@ class FlowCheck(unittest.TestCase):
                 self.assertEqual(blocks[1]['links'], ['#s01.b0001'])
                 self.assertEqual(blocks[0]['kind'], 'verse')
 
+    def test_epigraph_page(self):
+        motto = '<p class="epigraph" id="e"><em>First motto.</em></p>'
+        for image in ('', '<img src="pic.png" alt=""/>'):
+            with self.subTest(image=image), tempfile.TemporaryDirectory() as d:
+                path = Path(d) / 'test.epub'
+                epub(path, '<p>Read <a href="cover.xhtml#e">motto</a></p>', cover_body=image + motto)
+                _, blocks, cover, _ = E.read_book(str(path))
+                self.assertEqual(cover, PIXEL)
+                self.assertEqual(blocks, [
+                    {'id': 's01.b0001', 'kind': 'subtitle', 'text': '<i>First motto.</i>', 'anchors': ['e']},
+                    {'id': 's02.b0001', 'kind': 'p', 'text': 'Read <a1>motto</a1>', 'links': ['#s01.b0001']}])
+
+    def test_short_chapter(self):
+        chapter = ('<h1>Contents of the box</h1>'
+                   '<p id="box">Read <a href="ch.xhtml#end">more</a>.</p>')
+        for page in (chapter, '<section epub:type="chapter">' + chapter + '</section>'):
+            with self.subTest(page=page), tempfile.TemporaryDirectory() as d:
+                path = Path(d) / 'test.epub'
+                epub(path, '<p id="end"><a href="cover.xhtml#box">Back</a></p>', cover_body=page)
+                meta, blocks, _, _ = E.read_book(str(path))
+                self.assertEqual(meta['_cleaned']['junk_pages'], 0)
+                self.assertEqual([b['text'] for b in blocks],
+                                 ['Contents of the box', 'Read <a1>more</a1>.', '<a1>Back</a1>'])
+                self.assertEqual(blocks[1]['links'], ['#s02.b0001'])
+                self.assertEqual(blocks[2]['links'], ['#s01.b0002'])
+
+    def test_chapter_with_one_word(self):
+        short = self.read_synthetic('epub', '<h1>Contents of the box</h1><p>Mix.</p>')
+        self.assertEqual([b['text'] for b in short], ['Contents of the box', 'Mix.'])
+
+    def test_short_sentence_with_link(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'test.epub'
+            page = '<h1>Contents of the box</h1><p>I <a href="ch.xhtml#x">agree</a>.</p>'
+            epub(path, '<p id="x">Text</p>', cover_body=page)
+            blocks = E.read_book(str(path))[1]
+            self.assertEqual([b['text'] for b in blocks],
+                             ['Contents of the box', 'I <a1>agree</a1>.', 'Text'])
+            self.assertEqual(blocks[1]['links'], ['#s02.b0001'])
+
+    def test_verse_only_in_nav(self):
+        nav = '<nav epub:type="toc"><p class="v"><a href="ch.xhtml">Entry</a></p></nav>'
+        for page, expected in [('<p class="epigraph">Motto</p>', ['Motto']),
+                               ('<h1>Contents of the box</h1><p>Body</p>', ['Contents of the box', 'Body'])]:
+            headed = nav.replace('<p class="v">', '<h1>Contents</h1><p class="v">')
+            for body in (page + nav, headed + page):
+                with self.subTest(body=body), tempfile.TemporaryDirectory() as d:
+                    path = Path(d) / 'test.epub'
+                    epub(path, '<p>Text</p>', cover_body=body)
+                    blocks = E.read_book(str(path), styles={'p|v': 'verse'})[1]
+                    self.assertEqual([b['text'] for b in blocks], expected + ['Text'])
+
+    def test_filtered_pages(self):
+        title = '<h1>Contents of part one</h1>'
+        motto = '<p class="epigraph">Motto</p>'
+        for page in ('<h1>Contents</h1><p>Chapter one</p>',
+                     title + '<p><a href="ch.xhtml">Chapter one</a></p>',
+                     title + '<p><a href="ch.xhtml">Topic</a> ... 12</p>',
+                     title + '<p><a href="ch.xhtml">Topic</a> ... iv</p>',
+                     title + '<p><a href="ch.xhtml">First</a> … p. 1</p>',
+                     title + '<p>Chapter 1. <a href="ch.xhtml">First</a></p>',
+                     title + '<a href="ch.xhtml"><p>Chapter one</p></a>',
+                     title + '<p>Chapter 1: <a href="ch.xhtml">First</a></p>',
+                     title + '<p><a href="ch.xhtml">First</a> … pp. 1–2</p>',
+                     title + '<p><a href="ch.xhtml">First</a> iv.</p>',
+                     title + '<p>Chapter 1: <a href="ch.xhtml">First</a> … pp. 1–2</p>',
+                     title + '<p>I <a href="ch.xhtml">Chapter</a></p>',
+                     title + '<ol><li>Chapter one</li></ol>',
+                     title + '<ol><li>Part<ul><li>Chapter</li></ul></li></ol>',
+                     '<nav epub:type="toc">' + title + '<p>Chapter one</p></nav>',
+                     '<nav>' + motto + '</nav>', '<h3>Subtitle</h3>',
+                     '<h1>Newsletter signup</h1><p>Read more</p>', motto):
+            with self.subTest(page=page), tempfile.TemporaryDirectory() as d:
+                path = Path(d) / 'test.epub'
+                epub(path, '<p>Text</p>', cover_body=page)
+                styles = {'p|epigraph': 'skip'} if page == motto else None
+                blocks = E.read_book(str(path), styles=styles)[1]
+                self.assertEqual(blocks, [{'id': 's02.b0001', 'kind': 'p', 'text': 'Text'}])
+
     def test_svg_cover(self):
         cover = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1">'
                  '<title>Cover</title><desc>Image description</desc>'
